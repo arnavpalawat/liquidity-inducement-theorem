@@ -61,3 +61,33 @@ Inducement = the obvious level between current price and the REAL order block. I
 **The correct entry is at the REAL zone behind the inducement — never at the inducement itself.**
 
 ---
+
+## 3. ORDER BLOCK RULES (LIT-Specific)
+
+### 3.1 Valid Order Block Definition
+An OB is valid ONLY if it meets ALL of these criteria:
+
+- [ ] **Takes liquidity from the previous candle:**
+  - Bullish OB: Last bearish candle before displacement UP, whose LOW is BELOW the previous candle's low
+  - Bearish OB: Last bullish candle before displacement DOWN, whose HIGH is ABOVE the previous candle's high
+- [ ] **Has FVG(s) after it:** Displacement from the OB must leave at least one Fair Value Gap
+- [ ] **Is unmitigated:** Price has not returned to this OB since it formed
+- [ ] **Is in the correct zone:** Bullish OB must be in DISCOUNT (below 50% of range). Bearish OB must be in PREMIUM (above 50% of range)
+- [ ] **Is NOT an inside bar:** Inside bar candles are never valid OBs
+
+### 3.2 Order Block Hierarchy
+```
+Priority 1: 4H/Daily OB    → Destination zone (the REAL target)
+Priority 2: 1H/15m OB      → Refined zone within HTF OB
+Priority 3: 5m/1m OB       → Precision entry within refined zone
+AVOID:      Inducement OB   → The first OB after inducement = TRAP
+```
+
+### 3.3 Fair Value Gap (FVG) Rules
+- FVG = 3-candle gap where Candle 1 and Candle 3 do NOT overlap
+- FVGs formed AFTER inducement sweep = highest probability
+- **Consequent Encroachment (CE):** The 50% midpoint of the FVG = sniper entry level
+- Inside bars do NOT create valid FVGs
+- FVG must align with HTF bias direction
+
+---
