@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
+from src.backtest.kelly import KellySizer
 from src.broker.client import OandaClient, OandaAPIError, OrderRejectError
 from src.broker.config import OandaConfig
 from src.strategy.lit_strategy import TradeSignal
@@ -19,9 +20,15 @@ class OrderExecutor:
     selection based on entry model (A/B → Limit, C → Market).
     """
 
-    def __init__(self, client: OandaClient, config: OandaConfig) -> None:
+    def __init__(
+        self,
+        client: OandaClient,
+        config: OandaConfig,
+        kelly_sizer: Optional[KellySizer] = None,
+    ) -> None:
         self._client = client
         self._config = config
+        self._kelly_sizer = kelly_sizer
 
     def calculate_units(self, balance: float, signal: TradeSignal) -> int:
         """Calculate position size in units based on risk parameters.
@@ -35,7 +42,12 @@ class OrderExecutor:
         int
             Number of units (positive for long, negative for short).
         """
-        risk_amount = balance * (self._config.risk_pct / 100.0)
+        if self._kelly_sizer is not None:
+            risk_pct = self._kelly_sizer.get_risk_pct(signal.setup_type)
+            logger.info("Kelly risk%%: %.2f%%", risk_pct)
+        else:
+            risk_pct = self._config.risk_pct
+        risk_amount = balance * (risk_pct / 100.0)
         risk_per_unit = abs(signal.entry_price - signal.stop_loss)
 
         if risk_per_unit < self._config.pip_size:

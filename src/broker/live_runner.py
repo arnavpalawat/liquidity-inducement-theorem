@@ -11,11 +11,13 @@ from typing import Any, Dict, Optional
 
 import pandas as pd
 
+from src.backtest.kelly import KellyMode, KellySizer
 from src.broker.client import OandaClient, OandaAPIError
 from src.broker.config import OandaConfig
 from src.broker.data_feed import LiveDataFeed
 from src.broker.executor import OrderExecutor
 from src.broker.position_sync import LivePosition, LivePositionManager
+from src.broker.trade_history import TradeHistoryStore
 from src.data.loader import SessionLabeler
 from src.main import _prepare_detector_df, _run_detectors, _swings_to_dicts
 from src.strategy.lit_strategy import LITStrategy
@@ -30,13 +32,36 @@ class LiveRunner:
     order execution, and position management.
     """
 
-    def __init__(self, config: OandaConfig) -> None:
+    def __init__(self, config: OandaConfig, use_kelly: bool = True) -> None:
         self._config = config
         self._client = OandaClient(config)
         self._feed = LiveDataFeed(self._client, config)
-        self._executor = OrderExecutor(self._client, config)
-        self._position_mgr = LivePositionManager(self._client, config)
         self._labeler = SessionLabeler()
+
+        # Kelly sizing
+        self._kelly_sizer: Optional[KellySizer] = None
+        self._trade_history: Optional[TradeHistoryStore] = None
+
+        if use_kelly:
+            self._kelly_sizer = KellySizer(
+                mode=KellyMode.QUARTER_KELLY,
+                fraction_multiplier=0.25,
+                min_risk_pct=0.5,
+                max_risk_pct=10.0,
+                min_trades=3,
+                rolling_window=50,
+                use_bayesian=True,
+                prior_win_rate=0.50,
+                prior_strength=10.0,
+            )
+            self._trade_history = TradeHistoryStore()
+
+        self._executor = OrderExecutor(self._client, config, kelly_sizer=self._kelly_sizer)
+        self._position_mgr = LivePositionManager(
+            self._client, config,
+            kelly_sizer=self._kelly_sizer,
+            trade_history=self._trade_history,
+        )
 
         self._running = False
         self._last_sync_time = 0.0
@@ -59,6 +84,7 @@ class LiveRunner:
         # Print account summary
         try:
             summary = self._client.get_account_summary()
+            balance = float(summary.get("balance", 0))
             logger.info(
                 "Account %s — Balance: %s, NAV: %s, Unrealized P&L: %s",
                 summary.get("id", self._config.account_id),
@@ -69,6 +95,22 @@ class LiveRunner:
         except OandaAPIError as exc:
             logger.error("Failed to fetch account summary: %s", exc)
             return
+
+        # Initialize Kelly sizing
+        if self._kelly_sizer is not None:
+            self._kelly_sizer.initialize(balance)
+            # Replay trade history
+            if self._trade_history is not None:
+                past_trades = self._trade_history.load_trades()
+                for t in past_trades:
+                    self._kelly_sizer.record_trade(
+                        t["r_multiple"], t.get("setup_type", "")
+                    )
+                logger.info(
+                    "Kelly initialized: %d past trades replayed, risk%% = %.2f%%",
+                    len(past_trades),
+                    self._kelly_sizer.get_risk_pct(),
+                )
 
         # Step 1: Fetch historical data for warm-up
         logger.info("Fetching historical data for detector warm-up...")
@@ -149,6 +191,13 @@ class LiveRunner:
         if now - self._last_sync_time >= self._config.sync_interval:
             self._position_mgr.sync_with_oanda()
             self._check_circuit_breaker()
+            # Update Kelly equity tracking
+            if self._kelly_sizer is not None:
+                try:
+                    bal = self._client.get_account_balance()
+                    self._kelly_sizer.update_equity(bal)
+                except OandaAPIError:
+                    pass
             self._last_sync_time = now
 
     def _run_detector_pipeline(self) -> None:

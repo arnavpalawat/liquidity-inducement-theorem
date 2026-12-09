@@ -44,6 +44,11 @@ def main() -> None:
         help="Risk per trade as %% of equity. Overrides OANDA_RISK_PCT.",
     )
     parser.add_argument(
+        "--kelly", action=argparse.BooleanOptionalAction, default=True,
+        help="Enable quarter-Kelly dynamic sizing (default: enabled). "
+             "Use --no-kelly for fixed risk%%.",
+    )
+    parser.add_argument(
         "--log-level", type=str, default="INFO",
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
         help="Logging level (default: INFO).",
@@ -76,7 +81,7 @@ def main() -> None:
         config.risk_pct = args.risk_pct
 
     # Run
-    runner = LiveRunner(config)
+    runner = LiveRunner(config, use_kelly=args.kelly)
     runner.run()
 
 

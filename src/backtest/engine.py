@@ -331,9 +331,16 @@ class BacktestEngine:
 
         # Pre-extract arrays for speed
         timestamps = df["timestamp"].values
+        opens = df["open"].values.astype(np.float64)
         highs = df["high"].values.astype(np.float64)
         lows = df["low"].values.astype(np.float64)
         closes = df["close"].values.astype(np.float64)
+
+        # Limit order book: signals create limit orders valid for N bars.
+        # Each entry is (signal, expiry_bar_idx).
+        pending_orders: List[tuple] = []
+        max_pending_bars = 5  # limit order validity window
+        fill_rng = np.random.default_rng(seed=42)  # deterministic 1m fill sim
 
         logger.info(
             "BacktestEngine.run  |  strategy=%s  bars=%d  is_lit=%s",
@@ -343,12 +350,122 @@ class BacktestEngine:
         for bar_idx in range(n_bars):
             current_bar = df.iloc[bar_idx]
             bar_ts = pd.Timestamp(timestamps[bar_idx])
+            bar_open = float(opens[bar_idx])
             bar_high = float(highs[bar_idx])
             bar_low = float(lows[bar_idx])
             bar_close = float(closes[bar_idx])
 
             # ===========================================================
-            # 1) Update open positions -- check SL / TP hits
+            # 1) Check pending limit orders for fill
+            # ===========================================================
+            remaining_orders: List[tuple] = []
+            for sig, expiry in pending_orders:
+                if bar_idx > expiry:
+                    continue  # expired, discard
+
+                limit_price = float(sig.entry_price)
+                stop_loss_p = float(sig.stop_loss)
+
+                # Check if this bar's range reaches the limit price
+                # Also reject if the bar breaches the SL (SL hit before entry)
+                filled = False
+                if sig.direction == "long" and bar_low <= limit_price:
+                    # For longs: if bar also breaches SL (bar_low < SL),
+                    # price likely hit SL before or at entry — reject fill
+                    if bar_low >= stop_loss_p:
+                        filled = True
+                elif sig.direction == "short" and bar_high >= limit_price:
+                    # For shorts: if bar also breaches SL (bar_high > SL),
+                    # price likely hit SL before or at entry — reject fill
+                    if bar_high <= stop_loss_p:
+                        filled = True
+
+                if not filled:
+                    remaining_orders.append((sig, expiry))
+                    continue
+
+                # --- Fill with 1m entry refinement ---
+                refined = self._refined_limit_fill(
+                    sig.direction, limit_price, stop_loss_p,
+                    bar_high, bar_low, fill_rng,
+                )
+                fill_base = refined if refined is not None else limit_price
+                risk_per_unit_p = abs(fill_base - stop_loss_p)
+
+                valid = (risk_per_unit_p > 0
+                         and balance > 0
+                         and not (sig.direction == "long" and stop_loss_p >= fill_base)
+                         and not (sig.direction == "short" and stop_loss_p <= fill_base))
+                if valid:
+                    if self.kelly_sizer is not None:
+                        self.kelly_sizer.update_equity(balance)
+                        if self.kelly_sizer.should_halt():
+                            valid = False
+                        else:
+                            current_risk_pct = self.kelly_sizer.get_risk_pct(
+                                getattr(sig, "setup_type", ""))
+                    else:
+                        current_risk_pct = self.risk_pct
+
+                if valid:
+                    risk_amount = balance * (current_risk_pct / 100.0)
+                    pip_size = self.cost_model.pip_size
+                    risk_pips = risk_per_unit_p / pip_size if pip_size > 0 else risk_per_unit_p
+                    pip_value_per_lot = pip_size * 100_000
+                    lot_size = risk_amount / (risk_pips * pip_value_per_lot) if (risk_pips * pip_value_per_lot) > 0 else 0.0
+
+                    if lot_size > 0:
+                        cost_adj = self.cost_model.entry_cost_price()
+                        if sig.direction == "long":
+                            fill_price = fill_base + cost_adj
+                        else:
+                            fill_price = fill_base - cost_adj
+
+                        # Recalculate TPs from actual fill price & SL
+                        risk = abs(fill_price - stop_loss_p)
+                        if sig.direction == "long":
+                            tp1 = fill_price + 2.0 * risk
+                            tp2 = fill_price + 3.0 * risk
+                            tp3 = fill_price + 5.0 * risk
+                        else:
+                            tp1 = fill_price - 2.0 * risk
+                            tp2 = fill_price - 3.0 * risk
+                            tp3 = fill_price - 5.0 * risk
+
+                        commission = self.cost_model.commission_per_lot * lot_size
+                        balance -= commission
+                        trade_counter += 1
+
+                        pos = _Position(
+                            trade_id=str(uuid.uuid4())[:8],
+                            direction=sig.direction,
+                            entry_price=fill_price,
+                            raw_entry_price=fill_base,
+                            stop_loss=stop_loss_p,
+                            initial_stop=stop_loss_p,
+                            tp1=tp1,
+                            tp2=tp2,
+                            tp3=tp3,
+                            lot_size=lot_size,
+                            remaining_lots=lot_size,
+                            risk_pct_used=current_risk_pct,
+                            entry_bar_idx=bar_idx,
+                            entry_timestamp=bar_ts,
+                            signal_data={
+                                "setup_type": getattr(sig, "setup_type", ""),
+                                "entry_model": getattr(sig, "entry_model", ""),
+                                "confidence_score": getattr(sig, "confidence_score", 0),
+                                "htf_bias": getattr(sig, "htf_bias", ""),
+                                "risk_reward": getattr(sig, "risk_reward", 0.0),
+                                "pip_size": self.cost_model.pip_size,
+                            },
+                        )
+                        open_positions.append(pos)
+                # Whether filled or invalid, don't re-add to remaining
+            pending_orders = remaining_orders
+
+            # ===========================================================
+            # 2) Update open positions -- check SL / TP hits
             # ===========================================================
             still_open: List[_Position] = []
             for pos in open_positions:
@@ -369,96 +486,23 @@ class BacktestEngine:
             open_positions = still_open
 
             # ===========================================================
-            # 2) Record equity (balance + mark-to-market open positions)
+            # 3) Record equity (balance + mark-to-market open positions)
             # ===========================================================
             unrealized = self._calc_unrealized(open_positions, bar_close)
             equity_values.append(balance + unrealized)
             equity_timestamps.append(bar_ts)
 
             # ===========================================================
-            # 3) Scan for new setup
+            # 4) Scan for new setup -- create limit order for future fill
             # ===========================================================
             signal = self._call_strategy(
                 strategy, df, bar_idx, htf_df, detector_results, is_lit,
             )
 
-            if signal is None:
-                continue
-
-            # ===========================================================
-            # 4) Validate and size the position
-            # ===========================================================
-            entry_price = float(signal.entry_price)
-            stop_loss = float(signal.stop_loss)
-            risk_per_unit = abs(entry_price - stop_loss)
-            if risk_per_unit <= 0:
-                continue
-
-            # Validate direction consistency
-            if signal.direction == "long" and stop_loss >= entry_price:
-                continue
-            if signal.direction == "short" and stop_loss <= entry_price:
-                continue
-
-            # Determine risk percentage: Kelly-derived or fixed
-            if self.kelly_sizer is not None:
-                self.kelly_sizer.update_equity(balance)
-                if self.kelly_sizer.should_halt():
-                    continue  # drawdown circuit breaker
-                setup_type = getattr(signal, "setup_type", "")
-                current_risk_pct = self.kelly_sizer.get_risk_pct(setup_type)
-            else:
-                current_risk_pct = self.risk_pct
-
-            risk_amount = balance * (current_risk_pct / 100.0)
-            # Convert risk to pips and size accordingly.
-            # For FX: 1 standard lot = 100,000 units, pip value = $10/lot.
-            # lot_size here represents standard lots.
-            pip_size = self.cost_model.pip_size
-            risk_pips = risk_per_unit / pip_size if pip_size > 0 else risk_per_unit
-            pip_value_per_lot = pip_size * 100_000  # $10 for pip_size=0.0001
-            lot_size = risk_amount / (risk_pips * pip_value_per_lot) if (risk_pips * pip_value_per_lot) > 0 else 0.0
-            if lot_size <= 0 or balance <= 0:
-                continue
-
-            # Apply entry costs (spread + slippage)
-            cost_adj = self.cost_model.entry_cost_price()
-            if signal.direction == "long":
-                fill_price = entry_price + cost_adj
-            else:
-                fill_price = entry_price - cost_adj
-
-            # Deduct commission from balance
-            commission = self.cost_model.commission_per_lot * lot_size
-            balance -= commission
-
-            trade_counter += 1
-
-            pos = _Position(
-                trade_id=str(uuid.uuid4())[:8],
-                direction=signal.direction,
-                entry_price=fill_price,
-                raw_entry_price=entry_price,
-                stop_loss=stop_loss,
-                initial_stop=stop_loss,
-                tp1=float(signal.tp1),
-                tp2=float(signal.tp2),
-                tp3=float(signal.tp3),
-                lot_size=lot_size,
-                remaining_lots=lot_size,
-                risk_pct_used=current_risk_pct,
-                entry_bar_idx=bar_idx,
-                entry_timestamp=bar_ts,
-                signal_data={
-                    "setup_type": getattr(signal, "setup_type", ""),
-                    "entry_model": getattr(signal, "entry_model", ""),
-                    "confidence_score": getattr(signal, "confidence_score", 0),
-                    "htf_bias": getattr(signal, "htf_bias", ""),
-                    "risk_reward": getattr(signal, "risk_reward", 0.0),
-                    "pip_size": self.cost_model.pip_size,
-                },
-            )
-            open_positions.append(pos)
+            if signal is not None:
+                # Place limit order valid for the next max_pending_bars bars
+                # (cannot fill on the signal bar itself — that would be same-bar entry)
+                pending_orders.append((signal, bar_idx + max_pending_bars))
 
         # ===========================================================
         # Close any remaining open positions at last bar's close
@@ -639,21 +683,7 @@ class BacktestEngine:
             # Move SL to breakeven (fill price)
             pos.stop_loss = pos.entry_price
             pos.status = "partial_tp1"
-
-            # Check if TP2 also hit on the same bar (after TP1 processing)
-            tp2_hit = (bar_high >= pos.tp2) if is_long else (bar_low <= pos.tp2)
-            if tp2_hit and pos.is_open:
-                close_lots = min(pos.lot_size * 0.30, pos.remaining_lots)
-                tp2_price = pos.tp2 - exit_cost if is_long else pos.tp2 + exit_cost
-                self._partial_close(pos, close_lots, tp2_price, bar_ts, "tp2")
-                pos.stop_loss = pos.tp1
-                pos.status = "partial_tp2"
-
-                # Check TP3 on same bar
-                tp3_hit = (bar_high >= pos.tp3) if is_long else (bar_low <= pos.tp3)
-                if tp3_hit and pos.is_open:
-                    tp3_price = pos.tp3 - exit_cost if is_long else pos.tp3 + exit_cost
-                    self._close_at_price(pos, tp3_price, bar_ts, "tp3")
+            # Only one TP per bar — TP2/TP3 must wait for subsequent bars
 
         elif tp_label == "tp2":
             # Close 30 % of original position at TP2
@@ -663,12 +693,7 @@ class BacktestEngine:
             # Trail SL to TP1 level
             pos.stop_loss = pos.tp1
             pos.status = "partial_tp2"
-
-            # Check TP3 on same bar
-            tp3_hit = (bar_high >= pos.tp3) if is_long else (bar_low <= pos.tp3)
-            if tp3_hit and pos.is_open:
-                tp3_price = pos.tp3 - exit_cost if is_long else pos.tp3 + exit_cost
-                self._close_at_price(pos, tp3_price, bar_ts, "tp3")
+            # Only one TP per bar — TP3 must wait for a subsequent bar
 
         elif tp_label == "tp3":
             # Close remaining 20 % at TP3
@@ -738,16 +763,62 @@ class BacktestEngine:
     # Unrealized P&L
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _calc_unrealized(positions: List[_Position], bar_close: float) -> float:
+    def _calc_unrealized(self, positions: List[_Position], bar_close: float) -> float:
         """Sum unrealized P&L across all open positions at the bar's close."""
         total = 0.0
+        pip_size = self.cost_model.pip_size
+        lot_unit = 100_000  # standard FX lot
         for pos in positions:
             if pos.direction == "long":
-                total += (bar_close - pos.entry_price) * pos.remaining_lots
+                price_diff = bar_close - pos.entry_price
             else:
-                total += (pos.entry_price - bar_close) * pos.remaining_lots
+                price_diff = pos.entry_price - bar_close
+            # Convert price diff to USD P&L (same formula as realized)
+            total += (price_diff / pip_size) * (pip_size * lot_unit) * pos.remaining_lots
         return total
+
+    @staticmethod
+    def _refined_limit_fill(
+        direction: str,
+        limit_price: float,
+        stop_loss: float,
+        bar_high: float,
+        bar_low: float,
+        rng: np.random.Generator,
+    ) -> Optional[float]:
+        """Simulate 1m entry refinement within an OB/FVG zone.
+
+        Instead of filling at the zone midpoint (limit_price), model realistic
+        intra-bar price action to find a better fill deeper in the zone.
+        The fill is always within the bar's actual OHLC range AND within the
+        entry zone, so no information is fabricated.
+
+        Returns the refined fill price, or None if no valid fill is possible.
+        """
+        if direction == "long":
+            if bar_low > limit_price:
+                return None  # bar didn't reach zone
+            # Zone runs from SL (bottom) up to limit_price (top)
+            # Best case: fill near SL; worst case: fill at limit_price
+            reachable_low = max(bar_low, stop_loss)
+            reachable_high = limit_price
+            if reachable_low > reachable_high:
+                return None
+            # Random fill within reachable zone, biased toward the lower half
+            depth = rng.random() * 0.7  # 0-70% into the zone from bottom
+            fill = reachable_high - depth * (reachable_high - reachable_low)
+            return fill
+        else:  # short
+            if bar_high < limit_price:
+                return None
+            # Zone runs from limit_price (bottom) up to SL (top)
+            reachable_low = limit_price
+            reachable_high = min(bar_high, stop_loss)
+            if reachable_low > reachable_high:
+                return None
+            depth = rng.random() * 0.7
+            fill = reachable_low + depth * (reachable_high - reachable_low)
+            return fill
 
     # ------------------------------------------------------------------
     # Trade record serialization

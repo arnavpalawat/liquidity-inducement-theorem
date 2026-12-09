@@ -69,6 +69,7 @@ class FairValueGap:
     filled_at: Optional[int] = None     # positional index where gap was filled
     candle1_idx: int = 0                # positional index of candle 1
     candle3_idx: int = 0                # positional index of candle 3
+    confirmed_at: int = 0                # bar index where FVG is actually knowable
 
 
 # ---------------------------------------------------------------------------
@@ -131,6 +132,7 @@ class FVGDetector:
                             created_timestamp=df["timestamp"].iat[i2],
                             candle1_idx=i1,
                             candle3_idx=i3,
+                            confirmed_at=i3 + 1,
                         )
                     )
 
@@ -151,6 +153,7 @@ class FVGDetector:
                             created_timestamp=df["timestamp"].iat[i2],
                             candle1_idx=i1,
                             candle3_idx=i3,
+                            confirmed_at=i3 + 1,
                         )
                     )
 
@@ -222,6 +225,7 @@ class OrderBlock:
     has_fvg_after: bool = False         # is there at least one FVG from the displacement?
     in_discount_zone: bool = False      # bullish OB sitting in discount
     in_premium_zone: bool = False       # bearish OB sitting in premium
+    confirmed_at: int = 0                # bar index where OB is actually knowable
 
 
 # ---------------------------------------------------------------------------
@@ -352,6 +356,7 @@ class OrderBlockDetector:
                 has_fvg_after=has_fvg,
                 in_discount_zone=in_discount,
                 in_premium_zone=in_premium,
+                confirmed_at=i + 1,  # displacement bar i must close first
             )
             obs.append(ob)
 

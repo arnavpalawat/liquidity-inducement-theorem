@@ -168,12 +168,15 @@ def _swings_to_dicts(swings_df: pd.DataFrame) -> List[Dict[str, Any]]:
     StructureDetector expects dicts with keys: type, price, bar_idx.
     """
     records: List[Dict[str, Any]] = []
+    has_confirmed = "confirmed_at" in swings_df.columns
     for _, row in swings_df.iterrows():
+        bar_idx = int(row.name) if isinstance(row.name, (int, np.integer)) else 0
         records.append({
             "type": row["swing_type"],       # 'high' or 'low'
             "price": float(row["price"]),
-            "bar_idx": int(row.name) if isinstance(row.name, (int, np.integer)) else 0,
+            "bar_idx": bar_idx,
             "timestamp": row["timestamp"],
+            "confirmed_at": int(row["confirmed_at"]) if has_confirmed else bar_idx,
         })
     return records
 
@@ -313,7 +316,7 @@ def _run_detectors(
     # --- 6. Order block detection ---
     logger.info("Running order block detection...")
     obs = OrderBlockDetector.detect_order_blocks(
-        det_df, fvgs, displacement_atr_mult=2.0
+        det_df, fvgs, displacement_atr_mult=1.5
     )
     OrderBlockDetector.update_ob_mitigation(obs, det_df, current_idx=len(det_df) - 1)
     results["order_blocks"] = obs

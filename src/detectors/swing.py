@@ -184,6 +184,7 @@ class SwingDetector:
                         "price": float(highs[i]),
                         "swing_type": "high",
                         "strength": strength_high,
+                        "confirmed_at": i + lookback,
                     }
                 )
 
@@ -216,10 +217,11 @@ class SwingDetector:
                         "price": float(lows[i]),
                         "swing_type": "low",
                         "strength": strength_low,
+                        "confirmed_at": i + lookback,
                     }
                 )
 
-        result = pd.DataFrame(records, columns=["timestamp", "price", "swing_type", "strength"])
+        result = pd.DataFrame(records, columns=["timestamp", "price", "swing_type", "strength", "confirmed_at"])
         return result
 
     @classmethod

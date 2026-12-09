@@ -235,7 +235,7 @@ class LITStrategy:
         self.min_rr: float = cfg.get("min_rr", 2.0)
         self.min_confidence: int = cfg.get("min_confidence", 60)
         self.kill_zone_only: bool = cfg.get("kill_zone_only", True)
-        self.day_filter: List[str] = cfg.get("day_filter", ["Tuesday", "Wednesday", "Thursday"])
+        self.day_filter: List[str] = cfg.get("day_filter", ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"])
         self.max_trades_per_kz: int = cfg.get("max_trades_per_kz", 1)
         self.max_trades_per_day: int = cfg.get("max_trades_per_day", 2)
 
@@ -317,18 +317,18 @@ class LITStrategy:
 
         # ---- Step 3: Check for recent sweep near this bar ----
         sweeps = pre.get("sweeps", [])
-        # Find sweeps that occurred within the last 50 bars (~4h on 5min)
         recent_sweep = None
         for sw in sweeps:
             if hasattr(sw, "sweep_bar_index"):
-                if current_bar_idx - 50 <= sw.sweep_bar_index <= current_bar_idx:
+                confirmed = getattr(sw, "confirmed_at", sw.sweep_bar_index)
+                if confirmed <= current_bar_idx and current_bar_idx - 40 <= sw.sweep_bar_index <= current_bar_idx:
                     recent_sweep = sw
                     break
 
         if recent_sweep is None:
             return None
 
-        inducement_swept = True
+        has_sweep = True
         sweep_price = float(recent_sweep.sweep_price)
         inducement_level = float(recent_sweep.pool.price)
         liquidity_pools = pre.get("liquidity_pools", [])
@@ -338,30 +338,31 @@ class LITStrategy:
         displacement_found = False
         for d in displacements:
             d_idx = d.end_idx  # Displacement.end_idx
-            if current_bar_idx - 200 <= d_idx <= current_bar_idx:
+            confirmed = getattr(d, "confirmed_at", d_idx)
+            if confirmed <= current_bar_idx and current_bar_idx - 100 <= d_idx <= current_bar_idx:
                 displacement_found = True
                 break
         if not displacement_found:
             return None
 
-        # ---- Step 5: Check for recent CHoCH aligned with bias ----
+        # ---- Step 5: Check for recent CHoCH or BOS aligned with bias ----
         structure_breaks = pre.get("structure_breaks", [])
-        choch_found = False
+        structure_confirmed = False
         for sb in reversed(structure_breaks):
-            sb_idx = sb.break_bar_idx  # StructureBreak.break_bar_idx
-            if sb_idx > current_bar_idx:
-                continue  # Future data, skip
-            if sb_idx < current_bar_idx - 100:
+            confirmed = getattr(sb, "confirmed_at", sb.break_bar_idx)
+            if confirmed > current_bar_idx:
+                continue  # Not yet confirmed, skip
+            if sb.break_bar_idx < current_bar_idx - 50:
                 break  # Too old
-            if sb.break_type == "choch":
-                if htf_bias == "bullish" and sb.direction == "bullish":
-                    choch_found = True
-                    break
-                if htf_bias == "bearish" and sb.direction == "bearish":
-                    choch_found = True
-                    break
+            # Accept both CHoCH and BOS aligned with bias direction
+            if htf_bias == "bullish" and sb.direction == "bullish":
+                structure_confirmed = True
+                break
+            if htf_bias == "bearish" and sb.direction == "bearish":
+                structure_confirmed = True
+                break
 
-        if not choch_found:
+        if not structure_confirmed:
             return None
 
         ltf_confirmed = True
@@ -369,9 +370,17 @@ class LITStrategy:
         # ---- Step 6: Find valid OB / FVG entry zone ----
         direction = "long" if htf_bias == "bullish" else "short"
 
-        # Use pre-computed OBs and FVGs, filter to unmitigated/unfilled
-        order_blocks: List[OrderBlock] = [ob for ob in pre.get("order_blocks", []) if not ob.mitigated]
-        fvgs: List[FairValueGap] = [fvg for fvg in pre.get("fvgs", []) if not fvg.filled]
+        # Use pre-computed OBs and FVGs, filter to confirmed and unmitigated/unfilled
+        order_blocks: List[OrderBlock] = [
+            ob for ob in pre.get("order_blocks", [])
+            if getattr(ob, "confirmed_at", ob.created_at) <= current_bar_idx
+            and (not ob.mitigated or (ob.mitigated_at is not None and ob.mitigated_at > current_bar_idx))
+        ]
+        fvgs: List[FairValueGap] = [
+            fvg for fvg in pre.get("fvgs", [])
+            if getattr(fvg, "confirmed_at", fvg.created_at) <= current_bar_idx
+            and (not fvg.filled or (fvg.filled_at is not None and fvg.filled_at > current_bar_idx))
+        ]
 
         entry_zone, entry_model, setup_type = self._select_entry_zone(
             direction, order_blocks, fvgs, current_bar, recent_sweep
@@ -383,12 +392,28 @@ class LITStrategy:
         ob_zone: Tuple[float, float] = (entry_zone[0], entry_zone[1])
         entry_price = self._optimal_entry_price(direction, ob_zone)
 
-        # ---- Step 6: Inducement veto ----
-        # Only veto against *unswept* inducement levels (swept ones are consumed)
+        # ---- Step 6b: Inducement veto ----
+        # Dynamically check swept status up to current_bar_idx (no lookahead)
         inducement_levels = pre.get("inducements", [])
-        unswept_inducements = [ind for ind in inducement_levels if not getattr(ind, "swept", True)]
+        lows_arr = ltf_df["low"].values
+        highs_arr = ltf_df["high"].values
+        unswept_inducements = [
+            ind for ind in inducement_levels
+            if getattr(ind, "confirmed_at", ind.bar_idx) <= current_bar_idx
+            and not self._is_inducement_swept_by(ind, lows_arr, highs_arr, current_bar_idx)
+        ]
         if self._is_inducement_level(entry_price, unswept_inducements):
             return None
+
+        # Compute inducement_swept: True if any confirmed inducement was swept
+        confirmed_inducements = [
+            ind for ind in inducement_levels
+            if getattr(ind, "confirmed_at", ind.bar_idx) <= current_bar_idx
+        ]
+        inducement_swept = any(
+            self._is_inducement_swept_by(ind, lows_arr, highs_arr, current_bar_idx)
+            for ind in confirmed_inducements
+        )
 
         # ---- Step 7: Calculate stop-loss and targets ----
         stop_loss = self._calculate_stop_loss(direction, ob_zone, sweep_price)
@@ -411,6 +436,7 @@ class LITStrategy:
             ltf_confirmed=ltf_confirmed,
             in_kill_zone=in_kill_zone,
             confluence_count=confluence_count,
+            has_sweep=has_sweep,
         )
 
         if confidence < self.min_confidence:
@@ -454,10 +480,11 @@ class LITStrategy:
         ltf_confirmed: bool,
         in_kill_zone: bool,
         confluence_count: int,
+        has_sweep: bool = True,
     ) -> int:
         """Calculate a composite confidence score for the setup.
 
-        Each criterion contributes up to 20 points (maximum total 100).
+        Six criteria contribute points (maximum total 100, capped).
 
         Parameters
         ----------
@@ -470,9 +497,9 @@ class LITStrategy:
         in_kill_zone : bool
             Whether the signal occurs during a kill zone.
         confluence_count : int
-            Number of additional confluence factors (OB overlap, FVG,
-            equal-level proximity, etc.).  Capped at the value that
-            yields 20 points.
+            Number of additional confluence factors.
+        has_sweep : bool
+            Whether a recent liquidity sweep was detected.
 
         Returns
         -------
@@ -481,28 +508,31 @@ class LITStrategy:
         """
         score = 0
 
-        # HTF bias: 0 or 20
+        # HTF bias: 0 or 15
         if htf_bias_clear:
+            score += 15
+
+        # Liquidity sweep present: 0 or 20
+        if has_sweep:
             score += 20
 
-        # Inducement sweep: 0 or 20
+        # Inducement sweep: 0 or 15
         if inducement_swept:
-            score += 20
+            score += 15
 
         # LTF confirmation: 0 or 20
         if ltf_confirmed:
             score += 20
 
-        # Kill zone timing: 0 or 20
+        # Kill zone timing: 0 or 15
         if in_kill_zone:
-            score += 20
+            score += 15
 
-        # Confluence (scaled): 0-20
-        # 1 confluence = 10, 2+ = 20
+        # Confluence (scaled): 0-15
         if confluence_count >= 2:
-            score += 20
+            score += 15
         elif confluence_count == 1:
-            score += 10
+            score += 8
 
         return min(score, 100)
 
@@ -784,6 +814,23 @@ class LITStrategy:
             sl = max(top, sweep_price) + buffer
 
         return sl
+
+    @staticmethod
+    def _is_inducement_swept_by(ind, lows_arr, highs_arr, current_idx: int) -> bool:
+        """Check if an inducement has been swept by price action up to current_idx.
+
+        Unlike pre-computed swept status, this only uses data available up
+        to the current bar, avoiding lookahead bias.
+        """
+        start = ind.bar_idx + 1
+        if start > current_idx:
+            return False
+        if ind.associated_bos.direction == "bullish":
+            # Inducement is a swing low; swept when price goes below it
+            return float(lows_arr[start:current_idx + 1].min()) < ind.price
+        else:
+            # Inducement is a swing high; swept when price goes above it
+            return float(highs_arr[start:current_idx + 1].max()) > ind.price
 
     @staticmethod
     def _is_inducement_level(

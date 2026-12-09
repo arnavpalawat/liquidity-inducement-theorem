@@ -42,6 +42,7 @@ class StructureBreak:
     swing_broken_price: float    # price of the swing high/low that was broken
     swing_broken_idx: int        # integer index of the broken swing
     confirmed: bool              # True when candle body closed beyond level
+    confirmed_at: int = 0        # bar index where the break is actually knowable
 
 
 @dataclass
@@ -53,6 +54,7 @@ class Displacement:
     end_idx: int                 # last bar of the displacement move
     atr_multiple: float          # body size / ATR
     left_fvg: bool               # True if the move left a fair-value gap
+    confirmed_at: int = 0        # bar index where displacement is knowable
 
 
 @dataclass
@@ -64,6 +66,7 @@ class Inducement:
     associated_bos: StructureBreak
     swept: bool = False
     swept_at: Optional[int] = None   # bar index where the sweep occurred
+    confirmed_at: int = 0            # bar index where the inducement is knowable
 
 
 # ---------------------------------------------------------------------------
@@ -198,6 +201,7 @@ class StructureDetector:
                         swing_broken_price=sh["price"],
                         swing_broken_idx=sh_idx,
                         confirmed=True,
+                        confirmed_at=bar_i + 1,
                     )
                     breaks.append(brk)
                     broken_swing_idxs.add(sh_idx)
@@ -224,6 +228,7 @@ class StructureDetector:
                         swing_broken_price=sl["price"],
                         swing_broken_idx=sl_idx,
                         confirmed=True,
+                        confirmed_at=bar_i + 1,
                     )
                     breaks.append(brk)
                     broken_swing_idxs.add(sl_idx)
@@ -472,6 +477,7 @@ class DisplacementDetector:
                     end_idx=end_idx,
                     atr_multiple=round(avg_atr_mult, 4),
                     left_fvg=has_fvg,
+                    confirmed_at=end_idx + 1,
                 )
             )
 
@@ -571,10 +577,11 @@ class InducementDetector:
                     associated_bos=brk,
                     swept=False,
                     swept_at=None,
+                    confirmed_at=sw.get("confirmed_at", sw["bar_idx"]),
                 )
 
-                # Vectorized sweep check.
-                self._check_swept_vec(lows, highs, n, ind)
+                # NOTE: swept status is NOT pre-computed to avoid lookahead bias.
+                # The strategy checks swept status dynamically up to current_bar_idx.
                 inducements.append(ind)
                 break  # only the first pullback per BOS
 

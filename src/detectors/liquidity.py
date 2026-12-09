@@ -66,6 +66,7 @@ class Sweep:
     close_back_price: float
     sweep_type: SweepType
     bars_to_close: int
+    confirmed_at: int = 0        # bar index where sweep is actually knowable
 
 
 # ---------------------------------------------------------------------------
@@ -417,12 +418,14 @@ class SweepDetector:
         pip_size: float = 0.0001,
         displacement_atr_multiple: float = 1.5,
         atr_period: int = 14,
+        sweep_cooldown_bars: int = 0,
     ) -> None:
         self.min_exceed_pips = min_exceed_pips
         self.max_bars_to_close = max_bars_to_close
         self.pip_size = pip_size
         self.displacement_atr_multiple = displacement_atr_multiple
         self.atr_period = atr_period
+        self.sweep_cooldown_bars = sweep_cooldown_bars
 
     # -----------------------------------------------------------------
     # Public API
@@ -583,6 +586,7 @@ class SweepDetector:
                     close_back_price=float(closes[idx]),
                     sweep_type=sweep_type,
                     bars_to_close=0,
+                    confirmed_at=int(idx) + 1,
                 )
                 sweeps.append(sweep)
                 pool.swept = True
@@ -604,6 +608,7 @@ class SweepDetector:
                         close_back_price=float(closes[j]),
                         sweep_type=sweep_type,
                         bars_to_close=bars_to_close_count,
+                        confirmed_at=int(j) + 1,
                     )
                     sweeps.append(sweep)
                     pool.swept = True
@@ -650,6 +655,7 @@ class SweepDetector:
                     close_back_price=float(closes[idx]),
                     sweep_type=sweep_type,
                     bars_to_close=0,
+                    confirmed_at=int(idx) + 1,
                 )
                 sweeps.append(sweep)
                 pool.swept = True
@@ -670,6 +676,7 @@ class SweepDetector:
                         close_back_price=float(closes[j]),
                         sweep_type=sweep_type,
                         bars_to_close=bars_to_close_count,
+                        confirmed_at=int(j) + 1,
                     )
                     sweeps.append(sweep)
                     pool.swept = True

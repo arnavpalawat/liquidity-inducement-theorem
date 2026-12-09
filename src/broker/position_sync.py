@@ -7,8 +7,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
+from src.backtest.kelly import KellySizer
 from src.broker.client import OandaClient, OandaAPIError
 from src.broker.config import OandaConfig
+from src.broker.trade_history import TradeHistoryStore
 from src.strategy.lit_strategy import TradeSignal
 
 logger = logging.getLogger(__name__)
@@ -52,9 +54,17 @@ class LivePositionManager:
     via the OANDA API when TP levels are hit.
     """
 
-    def __init__(self, client: OandaClient, config: OandaConfig) -> None:
+    def __init__(
+        self,
+        client: OandaClient,
+        config: OandaConfig,
+        kelly_sizer: Optional[KellySizer] = None,
+        trade_history: Optional[TradeHistoryStore] = None,
+    ) -> None:
         self._client = client
         self._config = config
+        self._kelly_sizer = kelly_sizer
+        self._trade_history = trade_history
         self._positions: Dict[str, LivePosition] = {}  # keyed by oanda_trade_id
         self._daily_pnl: float = 0.0
         self._daily_pnl_date: Optional[str] = None
@@ -209,6 +219,7 @@ class LivePositionManager:
             resp = self._client.close_trade(pos.oanda_trade_id)
             self._process_partial_close(pos, resp, remaining, "tp3", price)
             pos.status = "closed"
+            self._record_closed_trade(pos, price)
             logger.info("Position %s fully closed at TP3.", pos.oanda_trade_id)
         except OandaAPIError as exc:
             logger.error("Failed TP3 close for %s: %s", pos.oanda_trade_id, exc)
@@ -278,12 +289,40 @@ class LivePositionManager:
                     trade_id,
                 )
                 pos.status = "closed"
+                # Estimate exit at current stop (SL hit is the most common case)
+                self._record_closed_trade(pos, pos.current_stop)
 
         # Reset daily P&L tracking at day boundary
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         if self._daily_pnl_date != today:
             self._daily_pnl = 0.0
             self._daily_pnl_date = today
+
+    def _record_closed_trade(self, pos: LivePosition, exit_price: float) -> None:
+        """Compute R-multiple and record the trade for Kelly sizing."""
+        signal = pos.signal
+        risk = abs(signal.entry_price - signal.stop_loss)
+        if risk < 1e-10:
+            return
+        if signal.direction == "long":
+            r_multiple = (exit_price - signal.entry_price) / risk
+        else:
+            r_multiple = (signal.entry_price - exit_price) / risk
+
+        if self._kelly_sizer is not None:
+            self._kelly_sizer.record_trade(r_multiple, signal.setup_type)
+        if self._trade_history is not None:
+            self._trade_history.save_trade(
+                r_multiple=r_multiple,
+                setup_type=signal.setup_type,
+                direction=signal.direction,
+                entry_price=signal.entry_price,
+                exit_price=exit_price,
+            )
+        logger.info(
+            "Recorded trade R=%.2f for %s (%s)",
+            r_multiple, pos.oanda_trade_id, signal.setup_type,
+        )
 
     def get_summary(self) -> Dict:
         """Return a summary of all tracked positions."""
