@@ -380,3 +380,175 @@ Max: 1 attempt per setup (if stopped, do not re-enter at same level)
 ```
 
 ---
+
+## 10. DAILY EXECUTION ROUTINE (The Simplicity Approach)
+
+### Pre-Market (Before Any Kill Zone)
+```
+Time: 30-60 minutes before London KZ (or NY KZ if skipping London)
+
+□ Open Daily chart → Determine bullish or bearish bias
+□ Open 4H chart → Mark unmitigated OBs, liquidity pools, FVGs
+□ Mark Previous Day High and Low
+□ Mark Asian Session High and Low
+□ Identify inducement levels between current price and 4H POIs
+□ Check economic calendar → Flag high-impact events
+□ Set alerts at key levels (inducement levels, OBs)
+□ Calculate position size for 1% risk at likely SL distances
+□ Write daily bias note: "Today I am [bullish/bearish] because [reason]"
+```
+
+### During Kill Zone
+```
+□ Is price approaching a marked inducement level? → Watch closely
+□ Has the inducement been swept? → If NO, continue waiting
+□ Did displacement follow the sweep? → If NO, the sweep may not be complete
+□ Run the Inducement Veto checklist
+□ Score the setup (60/100 minimum)
+□ Execute entry if all criteria met
+□ Set SL and TP immediately (no "I'll manage it later")
+□ Screenshot the entry for the journal
+```
+
+### Post-Trade / Post-Session
+```
+□ Log the trade in journal (see Section 12)
+□ Did the LIT Cycle play out as expected?
+□ Was my inducement identification correct?
+□ Did I follow ALL rules? (Be honest)
+□ Emotional state: calm / anxious / frustrated / confident
+□ One lesson learned today: ___
+```
+
+### Weekly Review (Sunday)
+```
+□ Total trades taken: ___
+□ Win rate: ___%
+□ Average RR achieved: ___
+□ Profit factor: ___
+□ Rules violations: ___
+□ Best setup of the week: ___
+□ Worst trade of the week (and why): ___
+□ Adjustments for next week: ___
+```
+
+---
+
+## 11. TRADE JOURNAL TEMPLATE
+
+```
+═══════════════════════════════════════════
+TRADE #___  |  Date: ___  |  Day: ___
+═══════════════════════════════════════════
+
+PAIR/INSTRUMENT: ___
+SESSION: London / NY
+SETUP TYPE: Judas / Equal H-L / Trendline / Int→Ext / NY Cont / M5
+
+─── PRE-TRADE ANALYSIS ───
+4H Bias: Bullish / Bearish
+4H POI: ___
+Inducement Level: ___
+Was inducement swept? Y / N
+Displacement visible? Y / N
+LTF Confirmation: CHoCH / BOS / Reaccum
+Confidence Score: ___/100
+
+─── EXECUTION ───
+Entry Model: A (Standard) / B (Aggressive) / C (Conservative)
+Entry Price: ___
+Stop Loss: ___
+TP1: ___  |  TP2: ___  |  TP3: ___
+Risk-Reward: ___
+Position Size: ___
+Risk %: ___
+
+─── RESULT ───
+Outcome: WIN / LOSS / BE
+P&L (R-multiple): ___
+Actual RR: ___
+Partials taken at: ___
+
+─── REVIEW ───
+Valid LIT setup? Y / N
+All rules followed? Y / N
+Emotional state: ___
+What I did well: ___
+What I'd improve: ___
+Screenshot: [filename]
+═══════════════════════════════════════════
+```
+
+---
+
+## 12. BACKTESTING PROTOCOL
+
+### Method
+1. Use TradingView bar replay
+2. Set 4H chart → mark zones BEFORE scrolling forward
+3. Advance candle by candle on 15m/5m
+4. Execute as if live — no peeking ahead
+5. Record every trade in the journal template
+
+### Minimum Sample Sizes
+| Phase | Trades Required | Purpose |
+|-------|----------------|---------|
+| Initial validation | 50 | Does the strategy have a positive expectancy? |
+| Statistical confidence | 100 | Is the edge consistent? |
+| Full validation | 200+ | Stress test across different market conditions |
+
+### Metrics to Track
+- Win rate by setup type (which setups work best?)
+- Average RR by entry model (A vs B vs C)
+- Performance by session (London vs NY)
+- Performance by day (Tue/Wed/Thu vs Mon/Fri)
+- Performance by pair/instrument
+- Max consecutive losses
+- Maximum drawdown
+- Profit factor (gross profit / gross loss — target >1.5)
+
+### Pass/Fail Criteria
+| Metric | PASS | FAIL |
+|--------|------|------|
+| Win rate (100+ trades) | ≥ 45% | < 40% |
+| Profit factor | ≥ 1.3 | < 1.0 |
+| Average RR | ≥ 1:2 | < 1:1.5 |
+| Max drawdown | < 15% | > 20% |
+| Expectancy per trade | > 0.3R | < 0R |
+
+---
+
+## 13. MARKET-SPECIFIC NOTES
+
+### EUR/USD
+- Deepest liquidity, cleanest inducement patterns
+- Best during London and London/NY overlap
+- Typical SL: 10-20 pips | Typical daily range: 60-100 pips
+
+### GBP/USD
+- More volatile, wider inducement wicks
+- Strong London session moves
+- Typical SL: 15-25 pips | Typical daily range: 80-130 pips
+
+### XAU/USD (Gold)
+- Respects round numbers ($50-$100 intervals) as inducement
+- London sets direction, NY provides continuation
+- Typical SL: $3-$8 | Typical daily range: $20-$40
+
+### ES (E-mini S&P 500)
+- Globex range = "Asian session" equivalent
+- 9:30 AM open sweeps pre-market liquidity
+- Typical SL: 3-8 points | Focus on 8:30-11:00 AM ET
+
+### NQ (E-mini Nasdaq)
+- More volatile than ES, wider everything
+- Better for 1:3+ RR due to larger moves
+- Typical SL: 10-25 points | Same timing as ES
+
+---
+
+## VERSION HISTORY
+
+| Version | Date | Changes |
+|---------|------|---------|
+| 1.0 | Dec 2026 | Initial strategy — full framework based on ReimFX LIT + 15-agent research |
