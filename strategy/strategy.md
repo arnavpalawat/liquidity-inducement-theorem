@@ -34,3 +34,30 @@
 - [ ] BOS requires candle BODY close beyond the swing (wicks don't count)
 
 ---
+
+## 2. INDUCEMENT IDENTIFICATION
+
+### 2.1 What Counts as Inducement
+Inducement = the obvious level between current price and the REAL order block. It is a trap.
+
+**Inducement Types (check for ALL of these):**
+1. **First pullback after BOS** — Default inducement. The initial retracement after structure breaks.
+2. **Equal highs/lows** — Two or more swing points at the same price level. Retail traders see "breakout" or "double top/bottom."
+3. **Trendline liquidity** — 3+ touch trendline with stops clustered behind it.
+4. **Previous session H/L** — Asian range high/low, previous day high/low.
+5. **Minor order blocks** — Small OBs that look valid but sit IN FRONT of the real zone.
+
+### 2.2 The Inducement Veto Rule (CRITICAL)
+
+> **Before EVERY entry, ask: "Is my entry point the inducement?"**
+> **If YES → VETO the trade. Do NOT enter.**
+
+**Veto Checklist:**
+- [ ] Is this the first pullback after BOS? → If YES, this is inducement. SKIP.
+- [ ] Are there equal highs/lows AT this level? → If YES, inducement. SKIP.
+- [ ] Would most retail traders mark this as an entry? → If YES, inducement. SKIP.
+- [ ] Is there a deeper, unmitigated OB BEHIND this level? → If YES, wait for that one.
+
+**The correct entry is at the REAL zone behind the inducement — never at the inducement itself.**
+
+---
