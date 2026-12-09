@@ -91,3 +91,37 @@ AVOID:      Inducement OB   → The first OB after inducement = TRAP
 - FVG must align with HTF bias direction
 
 ---
+
+## 4. THE SETUP: LIT CYCLE (Build Up → Inducement → Mitigation)
+
+### 4.1 Phase Detection
+
+**Phase 1 — BUILD UP (Asian Session / Pre-Kill Zone)**
+- Price is consolidating or trending slowly
+- Swing points are forming → liquidity accumulates
+- Mark: Asian H/L, Previous Day H/L, equal H/L, trendlines
+- Action: OBSERVE ONLY. Mark levels. Do not trade.
+
+**Phase 2 — INDUCEMENT (Kill Zone Opens)**
+- Price moves toward an obvious level (inducement target)
+- This is the Judas Swing — the fake move before the real one
+- Price sweeps inducement level → triggers retail stops
+- Look for: Wick beyond the level, aggressive candle, spike in volume
+- Action: WAIT. The sweep must COMPLETE before you act.
+
+**Phase 3 — MITIGATION + EXPANSION (Post-Sweep)**
+- After the sweep, price DISPLACES away from the swept level
+- Displacement = strong, full-bodied candles showing institutional participation
+- Price reaches the REAL order block (behind the inducement)
+- LTF structural shift occurs (CHoCH on 1m/5m)
+- Action: THIS IS YOUR ENTRY ZONE.
+
+### 4.2 Setup Validation Checklist
+- [ ] Build Up phase visible (range/consolidation formed)
+- [ ] Inducement level was identified BEFORE it was swept
+- [ ] Sweep occurred (wick beyond the inducement level)
+- [ ] Displacement followed the sweep (strong impulsive candles)
+- [ ] Price has reached or is approaching the real OB
+- [ ] LTF CHoCH or structural shift confirmed
+
+---
