@@ -208,3 +208,46 @@ For precision (Model A supplement):
 - **Passive targets** (previous swing, FVG fill): Use during Friday, London close, low-momentum conditions
 
 ---
+
+## 8. RISK MANAGEMENT (Non-Negotiable)
+
+### Position Sizing
+```
+Position Size = (Account Balance × Risk%) / |Entry - Stop Loss|
+
+Standard Risk: 1.0% per trade
+Learning Phase: 0.5% per trade
+High Conviction (A+ only): 1.5% max
+ABSOLUTE MAX: 2.0% — NEVER exceed this
+```
+
+### Daily / Weekly Limits
+
+| Limit | Threshold | Action |
+|-------|-----------|--------|
+| Max trades per kill zone | 1 | After 1 trade in a KZ, stop. Wait for next KZ. |
+| Max trades per day | 2 | After 2 trades, done for the day regardless of outcome. |
+| Max concurrent positions | 2 | No more than 2 open trades at once. |
+| Daily loss limit | 2% | Hit 2% daily loss → stop trading for the day. |
+| Weekly loss limit | 4% | Hit 4% weekly loss → reduce to 0.5% risk next week. |
+| 2 consecutive losses | — | Stop trading that session. Review before next session. |
+| 5 consecutive losses | — | Return to 0.5% risk. Review all 5 trades in journal. |
+
+### Correlation Rule
+- Do NOT hold same-direction trades on correlated pairs simultaneously
+- EUR/USD long + GBP/USD long = doubled risk → pick ONE
+- XAU/USD and USD pairs are inversely correlated → check alignment
+
+### The 60/100 Confidence Score
+Score every setup before entry. Minimum 60 to trade.
+
+| Factor | Max Score | Criteria |
+|--------|-----------|----------|
+| HTF bias alignment | /20 | Clear 4H structure in trade direction |
+| Inducement completed | /20 | Obvious level swept with displacement |
+| LTF confirmation | /20 | CHoCH/BOS on 5m or 1m |
+| Kill zone timing | /20 | Within London or NY KZ |
+| Confluence | /20 | FVG + OB overlap, session level, premium/discount |
+| **TOTAL** | **/100** | **Minimum 60 to enter. Below 60 = WAIT.** |
+
+---
