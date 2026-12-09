@@ -125,3 +125,45 @@ AVOID:      Inducement OB   → The first OB after inducement = TRAP
 - [ ] LTF CHoCH or structural shift confirmed
 
 ---
+
+## 5. ENTRY MODELS (Choose ONE per trade)
+
+### Model A: Standard Entry (Recommended — 70% of trades)
+**Trigger:** LTF CHoCH after inducement sweep
+
+1. Inducement swept ✓
+2. Displacement occurs (strong candles away from sweep)
+3. Wait for 5m or 1m CHoCH within/near the HTF OB
+4. Mark the LTF OB that caused the CHoCH
+5. **Enter:** Limit order at the LTF OB (or CE of FVG within it)
+6. **Stop:** Beyond the HTF OB extreme (or beyond the sweep wick if tighter)
+7. **Why:** Balances confirmation with risk-reward
+
+### Model B: Aggressive Entry (Advanced — 20% of trades)
+**Trigger:** Limit order at HTF OB immediately after sweep
+
+1. Inducement swept ✓
+2. Displacement begins
+3. **Enter:** Limit order at the HTF OB zone (no LTF confirmation)
+4. **Stop:** Beyond the HTF OB extreme
+5. **Why:** Best RR but lowest win rate. Use only when HTF bias is overwhelmingly clear + kill zone timing is perfect
+
+### Model C: Conservative Entry (Cautious — 10% of trades)
+**Trigger:** Full LTF BOS after sweep, entry on pullback
+
+1. Inducement swept ✓
+2. Displacement occurs ✓
+3. LTF CHoCH occurs ✓
+4. Wait for LTF BOS (trend continuation confirmed on LTF)
+5. **Enter:** On the pullback after LTF BOS
+6. **Stop:** Below/above the LTF swing created by the BOS
+7. **Why:** Highest win rate but worst RR. Use during uncertain conditions or high-volatility sessions
+
+### Entry Refinement: The Reaccumulation Fractal
+For precision (Model A supplement):
+- After sweep + displacement, look for mini-consolidation on 1m/30s
+- This reaccumulation pattern is the final confirmation
+- Entry on the breakout from the reaccumulation
+- Allows the tightest possible stop placement
+
+---
