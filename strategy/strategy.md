@@ -251,3 +251,132 @@ Score every setup before entry. Minimum 60 to trade.
 | **TOTAL** | **/100** | **Minimum 60 to enter. Below 60 = WAIT.** |
 
 ---
+
+## 9. SIGNATURE TRADE SETUPS
+
+### Setup 1: Judas Swing (Primary — Take 60% of the time)
+**The daily cycle bread-and-butter trade.**
+
+```
+Conditions:
+  1. Asian session range marked (H/L)
+  2. 4H bias is clear (bullish or bearish)
+  3. London KZ opens
+
+Sequence:
+  1. London sweeps Asian H or L (the Judas Swing)
+  2. Sweep creates displacement away from the swept level
+  3. Identify the OB that formed from the rejection
+  4. Wait for 5m/1m CHoCH at or near the OB
+  5. Enter on the LTF OB (Model A entry)
+
+Stop: Beyond Asian session extreme or OB extreme
+TP1: Opposing Asian session extreme (1:2+)
+TP2: Previous day H/L (1:3+)
+TP3: 4H OB or major liquidity pool (1:5+)
+```
+
+### Setup 2: Equal Highs/Lows Trap
+**Engineered liquidity sweep trade.**
+
+```
+Conditions:
+  1. Two or more equal highs or lows visible on 15m/1H
+  2. HTF OB exists BEYOND the equal levels
+  3. Within a kill zone
+
+Sequence:
+  1. Price approaches the equal levels
+  2. Breakout occurs → retail traders enter → TRAP
+  3. Price wicks through the equals and immediately reverses
+  4. Displacement toward the real OB beyond
+  5. Enter at the OB after LTF CHoCH
+
+Stop: Beyond the equal level sweep wick
+TP1: Origin of the equal levels formation (1:2+)
+TP2: Opposing liquidity pool (1:3+)
+```
+
+### Setup 3: Trendline Liquidity Sweep
+**Why trendlines fail — and how to profit from it.**
+
+```
+Conditions:
+  1. Clear trendline with 3+ touches on 15m/1H
+  2. Stops clustered behind trendline
+  3. HTF OB exists beyond the trendline
+
+Sequence:
+  1. Price breaks the trendline → retail stops triggered
+  2. This is NOT a breakout — it IS inducement
+  3. Price reaches the real OB beyond the broken trendline
+  4. LTF CHoCH confirms reversal at the OB
+  5. Enter at the validated OB
+
+Stop: Beyond the real OB extreme
+TP1: Back through the trendline (1:2+)
+TP2: Opposing swing point (1:3+)
+```
+
+### Setup 4: Internal → External Liquidity
+**Range breakout after internal sweep.**
+
+```
+Conditions:
+  1. Visible consolidation range on 15m/1H
+  2. Internal liquidity (minor swings within range) identifiable
+  3. External liquidity (range H/L) = the real target
+
+Sequence:
+  1. Price sweeps internal liquidity (minor swing within range)
+  2. This confirms the direction of the external target
+  3. Enter in the direction of the external liquidity target
+  4. After internal sweep confirms, look for LTF OB entry
+
+Stop: Beyond the internal sweep zone
+TP1: Range midpoint (1:2+)
+TP2: External liquidity — range extreme (1:3-1:6)
+```
+
+### Setup 5: NY Continuation After London Sweep
+**Two-session trade.**
+
+```
+Conditions:
+  1. London KZ produced a Judas Swing + valid sweep
+  2. NY KZ opens with price in the same direction as London's real move
+  3. NY creates its own minor inducement before continuing
+
+Sequence:
+  1. London sweep established the real direction
+  2. NY opens → creates a minor pullback (NY inducement)
+  3. NY sweeps its own minor inducement
+  4. Enter on the LTF confirmation after NY's sweep
+  5. Ride the continuation of London's move
+
+Stop: Beyond NY's inducement sweep wick
+TP1: London session extreme (1:2+)
+TP2: HTF target (1:3+)
+```
+
+### Setup 6: M5 Precision Scalp (Advanced)
+**Micro-timeframe sniper entry.**
+
+```
+Conditions:
+  1. 4H/1H bias clear + approaching a known POI
+  2. 15m shows inducement + sweep completed
+  3. Currently within a kill zone
+
+Sequence:
+  1. Drop to 5m → identify the OB from the sweep
+  2. Drop to 1m → look for reaccumulation pattern
+  3. Enter on 1m breakout from reaccumulation
+  4. Stop: 2.5-5 pips behind 1m structure swing
+  5. Target: 1:3-1:5 RR minimum
+
+Risk: Use 0.5% due to tight stops and higher frequency
+Max: 1 attempt per setup (if stopped, do not re-enter at same level)
+```
+
+---
