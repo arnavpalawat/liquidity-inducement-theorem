@@ -167,3 +167,44 @@ For precision (Model A supplement):
 - Allows the tightest possible stop placement
 
 ---
+
+## 6. STOP LOSS RULES
+
+### Placement (Choose based on entry model)
+
+| Entry Model | Stop Placement | Typical Size (Forex Majors) |
+|------------|----------------|---------------------------|
+| Model A (Standard) | Beyond the LTF OB extreme that caused CHoCH | 8–20 pips |
+| Model B (Aggressive) | Beyond the HTF OB extreme | 15–35 pips |
+| Model C (Conservative) | Beyond the LTF swing from BOS | 5–15 pips |
+
+### Stop Loss Rules (Non-Negotiable)
+1. **NEVER move stop further from entry** — only closer or to breakeven
+2. **Stop must be at a structural level** — never an arbitrary pip distance
+3. **If stop is too wide for 1% risk** → reduce lot size or SKIP the trade
+4. **Move to breakeven** after TP1 is hit
+
+---
+
+## 7. TAKE PROFIT & TRADE MANAGEMENT
+
+### Target Structure
+
+| Target | Location | Action |
+|--------|----------|--------|
+| **TP1** | 1:2 RR — Previous significant swing point | Close 50% of position. Move SL to breakeven. |
+| **TP2** | 1:3 RR — Next liquidity pool (opposing session H/L or equal H/L) | Close 30% of position. Trail SL behind LTF structure. |
+| **TP3** | 1:5+ RR — Opposing HTF POI (4H OB, daily level) | Close remaining 20%. This is the runner. |
+
+### Management Rules
+1. **Minimum acceptable RR:** 1:2 (if TP1 cannot achieve 1:2, do NOT take the trade)
+2. **After TP1:** Stop to breakeven. The trade is now risk-free.
+3. **After TP2:** Trail stop behind each new LTF swing in profit direction
+4. **Never close a runner early** unless LTF structure breaks against you
+5. **If price stalls at TP1 for >30 minutes:** Close entire position (momentum lost)
+
+### Aggressive vs. Passive Targets (Enigma Principle)
+- **Aggressive targets** (session extremes, HTF OBs): Use during high-momentum displacement, Tuesday-Thursday, clean sweep
+- **Passive targets** (previous swing, FVG fill): Use during Friday, London close, low-momentum conditions
+
+---
