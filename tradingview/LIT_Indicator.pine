@@ -66,6 +66,19 @@ GRP_IND = "Inducement"
 i_show_inducements = input.bool(true, "Show Inducements", group=GRP_IND)
 i_eq_ind_tol       = input.float(0.0005, "Equal Level Tolerance", minval=0.0001, step=0.0001, group=GRP_IND)
 
+// --- Kelly Criterion ---
+GRP_KELLY = "Kelly Criterion"
+i_kelly_enabled    = input.bool(true, "Enable Kelly Sizing", group=GRP_KELLY)
+i_kelly_frac       = input.float(0.5, "Fraction Multiplier", minval=0.1, maxval=1.0, step=0.05, group=GRP_KELLY,
+  tooltip="1.0 = Full Kelly, 0.5 = Half Kelly (recommended), 0.25 = Quarter Kelly")
+i_kelly_min_trades = input.int(20, "Min Trades Before Kelly", minval=5, maxval=100, group=GRP_KELLY)
+i_kelly_window     = input.int(50, "Rolling Window", minval=10, maxval=200, group=GRP_KELLY)
+i_kelly_min_risk   = input.float(0.25, "Min Risk %", minval=0.1, maxval=2.0, step=0.05, group=GRP_KELLY)
+i_kelly_max_risk   = input.float(5.0, "Max Risk %", minval=1.0, maxval=15.0, step=0.5, group=GRP_KELLY)
+i_kelly_fallback   = input.float(1.0, "Fallback Risk %", minval=0.1, maxval=5.0, step=0.1, group=GRP_KELLY)
+i_kelly_dd_reduce  = input.bool(true, "Reduce in Drawdown", group=GRP_KELLY)
+i_kelly_max_dd     = input.float(25.0, "Max DD % (halt)", minval=5.0, maxval=50.0, step=1.0, group=GRP_KELLY)
+
 // --- Display ---
 GRP_CLR = "Colors"
 i_bull_color      = input.color(#26a69a, "Bullish", group=GRP_CLR)
@@ -1154,10 +1167,114 @@ if i_show_inducements
                         array.push(g_inducements, eq_ind)
 
 // =========================================================================
-// 10. INFO TABLE
+// 10. KELLY CRITERION POSITION SIZING
 // =========================================================================
 
-var table info_tbl = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 70), border_width=1)
+// Track hypothetical trade results from sweep events for Kelly estimation
+type KellyTrade
+    float r_multiple
+    int   bar_idx
+
+var array<KellyTrade> g_kelly_trades = array.new<KellyTrade>()
+var float kelly_fraction = 0.0
+var float kelly_risk_pct = 1.0
+var float kelly_win_rate = 0.0
+var float kelly_payoff   = 0.0
+var float kelly_peak_eq  = 0.0
+var float kelly_dd_pct   = 0.0
+
+// Record sweep outcomes as trade proxies:
+// After a sweep, measure if price reversed in the expected direction
+// within the next N bars (using displacement/CHoCH as confirmation)
+if i_kelly_enabled and array.size(g_sweeps) > 0
+    // Check recent sweeps for outcome (simplified: use next 10 bars' range)
+    for si = array.size(g_sweeps) - 1 to math.max(0, array.size(g_sweeps) - 3)
+        evt = array.get(g_sweeps, si)
+        bars_since = bar_index - evt.sweep_bar
+        // Score the trade after 10 bars
+        if bars_since == 10
+            // Measure move from sweep price
+            r_mult = 0.0
+            if evt.pool_type == "bsl"
+                // BSL sweep → expect bearish reversal
+                move = evt.sweep_price - close
+                risk = nz(atr_val, 1.0)
+                r_mult := move / risk
+            else
+                // SSL sweep → expect bullish reversal
+                move = close - evt.sweep_price
+                risk = nz(atr_val, 1.0)
+                r_mult := move / risk
+            kt = KellyTrade.new(r_multiple=r_mult, bar_idx=bar_index)
+            array.push(g_kelly_trades, kt)
+            if array.size(g_kelly_trades) > 200
+                array.shift(g_kelly_trades)
+
+// Compute Kelly fraction from trade history
+if i_kelly_enabled and array.size(g_kelly_trades) >= i_kelly_min_trades
+    // Use rolling window
+    start_idx = math.max(0, array.size(g_kelly_trades) - i_kelly_window)
+    wins = 0
+    losses = 0
+    sum_wins = 0.0
+    sum_losses = 0.0
+    for i = start_idx to array.size(g_kelly_trades) - 1
+        kt = array.get(g_kelly_trades, i)
+        if kt.r_multiple > 0
+            wins += 1
+            sum_wins += kt.r_multiple
+        else
+            losses += 1
+            sum_losses += math.abs(kt.r_multiple)
+    total = wins + losses
+    if total > 0
+        kelly_win_rate := wins / total
+        avg_win = wins > 0 ? sum_wins / wins : 0.0
+        avg_loss = losses > 0 ? sum_losses / losses : 1.0
+        kelly_payoff := avg_loss > 0 ? avg_win / avg_loss : 0.0
+
+        // Kelly formula: f* = (p * b - q) / b
+        if kelly_payoff > 0
+            p = kelly_win_rate
+            q = 1.0 - p
+            raw_kelly = (p * kelly_payoff - q) / kelly_payoff
+            kelly_fraction := raw_kelly * i_kelly_frac
+
+            // Drawdown adjustment
+            dd_scalar = 1.0
+            if i_kelly_dd_reduce
+                // Approximate equity using cumulative R
+                cum_r = 0.0
+                for i = 0 to array.size(g_kelly_trades) - 1
+                    cum_r += array.get(g_kelly_trades, i).r_multiple
+                eq_approx = 10000.0 + cum_r * 100.0  // notional
+                kelly_peak_eq := math.max(kelly_peak_eq, eq_approx)
+                if kelly_peak_eq > 0
+                    kelly_dd_pct := (kelly_peak_eq - eq_approx) / kelly_peak_eq * 100
+                    if kelly_dd_pct >= i_kelly_max_dd
+                        dd_scalar := 0.0
+                    else if kelly_dd_pct > 5.0
+                        dd_scalar := math.max(0.0, 1.0 - (kelly_dd_pct - 5.0) / (i_kelly_max_dd - 5.0))
+                kelly_fraction *= dd_scalar
+
+            // Convert to risk percentage and clamp
+            risk = kelly_fraction * 100.0
+            if risk < 0
+                risk := i_kelly_min_risk
+            kelly_risk_pct := math.max(i_kelly_min_risk, math.min(i_kelly_max_risk, risk))
+        else
+            kelly_risk_pct := i_kelly_fallback
+    else
+        kelly_risk_pct := i_kelly_fallback
+else if i_kelly_enabled
+    kelly_risk_pct := i_kelly_fallback
+
+// =========================================================================
+// 11. INFO TABLE
+// =========================================================================
+
+n_rows = i_kelly_enabled ? 11 : 7
+var table info_tbl = table.new(position.top_right, 2, n_rows, bgcolor=color.new(color.black, 70), border_width=1)
 
 if barstate.islast
     // Market Structure
@@ -1208,6 +1325,23 @@ if barstate.islast
         if array.get(g_breaks, i).break_type == "choch"
             choch_count += 1
     table.cell(info_tbl, 1, 6, str.tostring(choch_count), text_color=color.white, text_size=size.tiny)
+
+    if i_kelly_enabled
+        // Kelly stats rows
+        table.cell(info_tbl, 0, 7, "─ Kelly ─", text_color=color.gray, text_size=size.tiny)
+        table.cell(info_tbl, 1, 7, "", text_color=color.gray, text_size=size.tiny)
+
+        risk_clr = kelly_risk_pct > 3.0 ? color.orange : kelly_risk_pct > 1.5 ? color.yellow : i_bull_color
+        table.cell(info_tbl, 0, 8, "Risk %", text_color=color.gray, text_size=size.tiny)
+        table.cell(info_tbl, 1, 8, str.tostring(kelly_risk_pct, "#.##") + "%", text_color=risk_clr, text_size=size.tiny)
+
+        table.cell(info_tbl, 0, 9, "Win Rate", text_color=color.gray, text_size=size.tiny)
+        wr_clr = kelly_win_rate >= 0.5 ? i_bull_color : i_bear_color
+        table.cell(info_tbl, 1, 9, str.tostring(kelly_win_rate * 100, "#.#") + "%", text_color=wr_clr, text_size=size.tiny)
+
+        f_clr = kelly_fraction > 0 ? i_bull_color : i_bear_color
+        table.cell(info_tbl, 0, 10, "Kelly f*", text_color=color.gray, text_size=size.tiny)
+        table.cell(info_tbl, 1, 10, str.tostring(kelly_fraction, "#.####"), text_color=f_clr, text_size=size.tiny)
 
 // =========================================================================
 // END

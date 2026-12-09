@@ -160,6 +160,18 @@ class BacktestResult:
             f"  Sharpe Ratio:         {self.sharpe_ratio:>8.2f}",
             f"  Sortino Ratio:        {self.sortino_ratio:>8.2f}",
             f"  Max Drawdown:         {self.max_drawdown_pct * 100:>7.2f}%",
+        ]
+        if self.kelly_metrics is not None:
+            km = self.kelly_metrics
+            lines += [
+                "-" * 60,
+                f"  Kelly Mode:           {km.mode:>8s}",
+                f"  Kelly Fraction (mul): {km.fraction_multiplier:>8.2f}",
+                f"  Mean Kelly f*:        {km.mean_kelly_fraction:>8.4f}",
+                f"  Mean Risk %:          {km.mean_effective_risk_pct:>7.2f}%",
+                f"  Neg-Edge Trades:      {km.times_kelly_was_negative:>8d}",
+            ]
+        lines += [
             "=" * 60,
         ]
         return "\n".join(lines)
@@ -458,6 +470,16 @@ class BacktestEngine:
                 self._close_at_price(pos, last_close, last_ts, "end_of_data")
                 balance += pos.realized_pnl
                 closed_trades.append(self._position_to_trade_record(pos))
+                if self.kelly_sizer is not None:
+                    self.kelly_sizer.record_trade(
+                        r_multiple=pos.realized_r,
+                        setup_type=pos.signal_data.get("setup_type", ""),
+                    )
+
+        # Collect Kelly metrics
+        kelly_metrics = None
+        if self.kelly_sizer is not None:
+            kelly_metrics = self.kelly_sizer.get_kelly_metrics()
 
         # Build equity series
         equity_series = pd.Series(
@@ -466,13 +488,15 @@ class BacktestEngine:
             name="equity",
         )
 
-        return self._compute_metrics(
+        result = self._compute_metrics(
             strategy_name=strategy_name,
             closed_trades=closed_trades,
             equity_curve=equity_series,
             initial_balance=self.initial_balance,
             final_balance=balance,
         )
+        result.kelly_metrics = kelly_metrics
+        return result
 
     # ------------------------------------------------------------------
     # Strategy dispatch
@@ -753,6 +777,7 @@ class BacktestEngine:
             "confidence_score": pos.signal_data.get("confidence_score", 0),
             "htf_bias": pos.signal_data.get("htf_bias", ""),
             "risk_reward": pos.signal_data.get("risk_reward", 0.0),
+            "risk_pct_used": pos.risk_pct_used,
         }
 
     # ------------------------------------------------------------------
@@ -992,6 +1017,9 @@ class WalkForwardEngine:
         Transaction cost assumptions.
     risk_pct : float
         Risk per trade as a percentage of equity.
+    kelly_sizer : KellySizer, optional
+        Dynamic Kelly position sizer. A fresh copy of the sizer state
+        is used per fold so each fold starts clean.
     """
 
     def __init__(
@@ -999,10 +1027,12 @@ class WalkForwardEngine:
         initial_balance: float = 10_000.0,
         cost_model: Optional[CostModel] = None,
         risk_pct: float = 1.0,
+        kelly_sizer: Optional[KellySizer] = None,
     ) -> None:
         self.initial_balance = initial_balance
         self.cost_model = cost_model if cost_model is not None else CostModel()
         self.risk_pct = risk_pct
+        self.kelly_sizer = kelly_sizer
 
     def run_walk_forward(
         self,
@@ -1068,10 +1098,16 @@ class WalkForwardEngine:
                 continue
 
             strategy = strategy_factory()
+            # Create a fresh Kelly sizer per fold (clean state)
+            fold_kelly = None
+            if self.kelly_sizer is not None:
+                import copy
+                fold_kelly = copy.deepcopy(self.kelly_sizer)
             engine = BacktestEngine(
                 initial_balance=self.initial_balance,
                 cost_model=self.cost_model,
                 risk_pct=self.risk_pct,
+                kelly_sizer=fold_kelly,
             )
 
             result = engine.run(test_df, strategy, detector_results=detector_results)
