@@ -92,7 +92,12 @@ except ImportError:
 # Analysis layer (stub -- will be populated in later phases)
 # ---------------------------------------------------------------------------
 try:
-    from src.analysis.hypothesis_tests import run_all_tests as _run_all_hypothesis_tests
+    from src.analysis.hypothesis_tests import (
+        HypothesisTester,
+        ResultsReporter,
+        MonteCarloAnalyzer,
+        AttributionAnalyzer,
+    )
     _ANALYSIS_AVAILABLE = True
 except ImportError:
     _ANALYSIS_AVAILABLE = False
@@ -395,14 +400,18 @@ def _run_strategies(
     engine = BacktestEngine()
 
     # LIT ISR (full strategy)
-    lit_strategy = LITStrategy(detector_results=detector_results)
-    strategy_results["LIT_ISR"] = engine.run(df, lit_strategy)
+    lit_strategy = LITStrategy()
+    strategy_results["LIT_ISR"] = engine.run(df, lit_strategy, detector_results=detector_results)
 
     # Benchmarks
-    strategy_results["Random_Entry"] = engine.run(df, RandomEntryBenchmark())
-    strategy_results["MA_Crossover"] = engine.run(df, MACrossoverBenchmark())
-    strategy_results["Naive_Sweep"] = engine.run(df, NaiveSweepBenchmark())
-    strategy_results["Traditional_SR"] = engine.run(df, TraditionalSRBenchmark())
+    strategy_results["Random_Entry"] = engine.run(df, RandomEntryStrategy())
+    strategy_results["MA_Crossover"] = engine.run(df, MACrossoverStrategy())
+    strategy_results["Naive_Sweep"] = engine.run(
+        df, NaiveSweepStrategy(), detector_results=detector_results
+    )
+    strategy_results["Traditional_SR"] = engine.run(
+        df, TraditionalSRStrategy(), detector_results=detector_results
+    )
 
     return strategy_results
 
@@ -463,17 +472,8 @@ def _run_hypothesis_tests(
         }
 
     try:
-        results_list = _run_all_hypothesis_tests(det_df, detector_results)
-        return {
-            r.hypothesis_name: {
-                "h0": r.h0,
-                "test_statistic": r.test_statistic,
-                "p_value": r.p_value,
-                "effect_size": r.effect_size,
-                "verdict": "REJECT" if r.passed else "FAIL_TO_REJECT",
-            }
-            for r in results_list
-        }
+        tester = HypothesisTester()
+        return tester.run_all(det_df, detector_results)
     except Exception as exc:
         logger.warning("Hypothesis tests failed: %s", exc)
         return {}

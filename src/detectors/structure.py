@@ -7,6 +7,7 @@ candles, and inducement levels from OHLCV price data and swing points.
 
 from __future__ import annotations
 
+import bisect
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import List, Optional, Tuple
@@ -155,51 +156,45 @@ class StructureDetector:
         # swing that has already been broken.
         broken_swing_idxs: set = set()
 
-        # We iterate over the DataFrame once and check every candle against
-        # the latest unbroken swing highs/lows.
+        # Pre-extract numpy arrays to avoid per-row iloc overhead.
+        closes = df["close"].values
+        opens = df["open"].values
+        timestamps = df["timestamp"].values if "timestamp" in df.columns else np.arange(len(df))
+
+        # Track the most recent unbroken swing high/low for O(1) lookup.
+        # We only need the most recent unbroken one (the reversed-scan
+        # always breaks on the first unbroken match).
+        latest_unbroken_high: Optional[dict] = None
+        latest_unbroken_low: Optional[dict] = None
+
         swing_ptr = 0  # next swing to register
 
         for bar_i in range(len(df)):
-            # Register any swings whose bar_idx <= bar_i (they are now
-            # confirmed and available to be broken).
+            # Register any swings whose bar_idx <= bar_i.
             while swing_ptr < len(swings_sorted) and swings_sorted[swing_ptr]["bar_idx"] <= bar_i:
                 sw = swings_sorted[swing_ptr]
                 if sw["type"] == "high":
                     swing_highs.append(sw)
+                    latest_unbroken_high = sw
                 else:
                     swing_lows.append(sw)
+                    latest_unbroken_low = sw
                 swing_ptr += 1
 
-            row = df.iloc[bar_i]
-            close = row["close"]
-            open_ = row["open"]
+            close = closes[bar_i]
 
             # --- Check for bullish break (close above a swing high) ---
-            # We check the most recent unbroken swing high first (most
-            # relevant for structure).
-            for sh in reversed(swing_highs):
+            if latest_unbroken_high is not None:
+                sh = latest_unbroken_high
                 sh_idx = sh["bar_idx"]
-                if sh_idx in broken_swing_idxs:
-                    continue
-                if sh_idx >= bar_i:
-                    continue  # cannot break on the same bar
-
-                body_top = max(close, open_)
-                confirmed = close > sh["price"]  # body close above swing
-
-                if confirmed:
-                    # Determine BOS vs CHoCH
-                    if prevailing == MarketStructure.BEARISH:
-                        btype = "choch"
-                    else:
-                        btype = "bos"
-
+                if sh_idx not in broken_swing_idxs and sh_idx < bar_i and close > sh["price"]:
+                    btype = "choch" if prevailing == MarketStructure.BEARISH else "bos"
                     brk = StructureBreak(
                         break_type=btype,
                         direction="bullish",
                         break_price=close,
                         break_bar_idx=bar_i,
-                        break_timestamp=row["timestamp"],
+                        break_timestamp=timestamps[bar_i],
                         swing_broken_price=sh["price"],
                         swing_broken_idx=sh_idx,
                         confirmed=True,
@@ -207,30 +202,25 @@ class StructureDetector:
                     breaks.append(brk)
                     broken_swing_idxs.add(sh_idx)
                     prevailing = MarketStructure.BULLISH
-                    break  # only one break per candle direction
+                    # Recompute latest unbroken high.
+                    latest_unbroken_high = None
+                    for k in range(len(swing_highs) - 1, -1, -1):
+                        if swing_highs[k]["bar_idx"] not in broken_swing_idxs:
+                            latest_unbroken_high = swing_highs[k]
+                            break
 
             # --- Check for bearish break (close below a swing low) ---
-            for sl in reversed(swing_lows):
+            if latest_unbroken_low is not None:
+                sl = latest_unbroken_low
                 sl_idx = sl["bar_idx"]
-                if sl_idx in broken_swing_idxs:
-                    continue
-                if sl_idx >= bar_i:
-                    continue
-
-                confirmed = close < sl["price"]
-
-                if confirmed:
-                    if prevailing == MarketStructure.BULLISH:
-                        btype = "choch"
-                    else:
-                        btype = "bos"
-
+                if sl_idx not in broken_swing_idxs and sl_idx < bar_i and close < sl["price"]:
+                    btype = "choch" if prevailing == MarketStructure.BULLISH else "bos"
                     brk = StructureBreak(
                         break_type=btype,
                         direction="bearish",
                         break_price=close,
                         break_bar_idx=bar_i,
-                        break_timestamp=row["timestamp"],
+                        break_timestamp=timestamps[bar_i],
                         swing_broken_price=sl["price"],
                         swing_broken_idx=sl_idx,
                         confirmed=True,
@@ -238,7 +228,12 @@ class StructureDetector:
                     breaks.append(brk)
                     broken_swing_idxs.add(sl_idx)
                     prevailing = MarketStructure.BEARISH
-                    break
+                    # Recompute latest unbroken low.
+                    latest_unbroken_low = None
+                    for k in range(len(swing_lows) - 1, -1, -1):
+                        if swing_lows[k]["bar_idx"] not in broken_swing_idxs:
+                            latest_unbroken_low = swing_lows[k]
+                            break
 
         structure = self.get_current_structure(breaks)
         return breaks, structure
@@ -544,6 +539,13 @@ class InducementDetector:
             return inducements
 
         swings_sorted = sorted(swings, key=lambda s: s["bar_idx"])
+        # Pre-extract bar indices for binary search.
+        swing_bar_idxs = [s["bar_idx"] for s in swings_sorted]
+
+        # Pre-extract numpy arrays for vectorized sweep checks.
+        lows = df["low"].values
+        highs = df["high"].values
+        n = len(df)
 
         for brk in structure_breaks:
             if brk.break_type != "bos":
@@ -555,11 +557,10 @@ class InducementDetector:
             else:
                 target_type = "high"  # first pullback high
 
-            # Find the first swing of *target_type* that occurs AFTER the
-            # break bar.
-            for sw in swings_sorted:
-                if sw["bar_idx"] <= brk.break_bar_idx:
-                    continue
+            # Binary search for the first swing after the break bar.
+            start = bisect.bisect_right(swing_bar_idxs, brk.break_bar_idx)
+            for k in range(start, len(swings_sorted)):
+                sw = swings_sorted[k]
                 if sw["type"] != target_type:
                     continue
 
@@ -572,77 +573,87 @@ class InducementDetector:
                     swept_at=None,
                 )
 
-                # Check if this inducement has already been swept by later
-                # price action.
-                self._check_swept(df, ind)
+                # Vectorized sweep check.
+                self._check_swept_vec(lows, highs, n, ind)
                 inducements.append(ind)
                 break  # only the first pullback per BOS
 
         # --- Detect equal-level inducements ---
-        self._detect_equal_levels(inducements, swings_sorted, structure_breaks)
+        self._detect_equal_levels(inducements)
 
         return inducements
 
     # --------------------------------------------------------------------- #
 
+    @staticmethod
+    def _check_swept_vec(
+        lows: np.ndarray,
+        highs: np.ndarray,
+        n: int,
+        ind: Inducement,
+    ) -> None:
+        """Mark *ind* as swept using vectorized numpy operations."""
+        start = ind.bar_idx + 1
+        if start >= n:
+            return
+
+        if ind.associated_bos.direction == "bullish":
+            # Inducement is a swing low; swept when price goes below it.
+            mask = lows[start:] < ind.price
+        else:
+            # Inducement is a swing high; swept when price goes above it.
+            mask = highs[start:] > ind.price
+
+        if mask.any():
+            ind.swept = True
+            ind.swept_at = int(start + np.argmax(mask))
+
+    # --------------------------------------------------------------------- #
+
     def _check_swept(self, df: pd.DataFrame, ind: Inducement) -> None:
         """Mark *ind* as swept if subsequent price action traded through the
-        inducement price."""
-        direction = ind.associated_bos.direction
-        n = len(df)
-
-        for i in range(ind.bar_idx + 1, n):
-            row = df.iloc[i]
-            if direction == "bullish":
-                # Inducement is a swing low; swept when price goes below it.
-                if row["low"] < ind.price:
-                    ind.swept = True
-                    ind.swept_at = i
-                    return
-            else:
-                # Inducement is a swing high; swept when price goes above it.
-                if row["high"] > ind.price:
-                    ind.swept = True
-                    ind.swept_at = i
-                    return
+        inducement price. Kept for API compatibility."""
+        self._check_swept_vec(
+            df["low"].values, df["high"].values, len(df), ind
+        )
 
     # --------------------------------------------------------------------- #
 
     def _detect_equal_levels(
         self,
         inducements: List[Inducement],
-        swings_sorted: List[dict],
-        structure_breaks: List[StructureBreak],
     ) -> None:
         """Append *equal_level* inducements when two or more nearby swing
         points cluster at the same price (within tolerance)."""
-        if len(inducements) < 2:
+        orig_len = len(inducements)
+        if orig_len < 2:
             return
+
+        # Compare only original inducements (not newly appended ones).
+        prices = np.array([ind.price for ind in inducements[:orig_len]])
+        ref_prices = np.where(prices != 0, np.abs(prices), 1e-10)
 
         seen_pairs: set = set()
 
-        for i, ind_a in enumerate(list(inducements)):
-            for j, ind_b in enumerate(list(inducements)):
-                if i >= j:
-                    continue
-                pair = (ind_a.bar_idx, ind_b.bar_idx)
+        for i in range(orig_len):
+            # Vectorized relative distance from inducement i to all later ones.
+            diffs = np.abs(prices[i + 1:] - prices[i]) / ref_prices[i]
+            matches = np.where(diffs <= self.equal_level_tolerance)[0]
+            for offset in matches:
+                j = i + 1 + offset
+                pair = (inducements[i].bar_idx, inducements[j].bar_idx)
                 if pair in seen_pairs:
                     continue
-
-                ref_price = ind_a.price if ind_a.price != 0 else 1e-10
-                if abs(ind_a.price - ind_b.price) / abs(ref_price) <= self.equal_level_tolerance:
-                    seen_pairs.add(pair)
-                    # Create an equal-level inducement at the midpoint.
-                    mid_price = (ind_a.price + ind_b.price) / 2.0
-                    eq_ind = Inducement(
-                        price=mid_price,
-                        bar_idx=ind_b.bar_idx,
-                        inducement_type="equal_level",
-                        associated_bos=ind_b.associated_bos,
-                        swept=ind_b.swept,
-                        swept_at=ind_b.swept_at,
-                    )
-                    inducements.append(eq_ind)
+                seen_pairs.add(pair)
+                mid_price = (prices[i] + prices[j]) / 2.0
+                inducements.append(Inducement(
+                    price=mid_price,
+                    bar_idx=inducements[j].bar_idx,
+                    inducement_type="equal_level",
+                    associated_bos=inducements[j].associated_bos,
+                    swept=inducements[j].swept,
+                    swept_at=inducements[j].swept_at,
+                ))
 
     # --------------------------------------------------------------------- #
 

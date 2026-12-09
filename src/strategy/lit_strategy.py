@@ -308,53 +308,100 @@ class LITStrategy:
             return None
 
         # ---- Step 2: HTF analysis -- swings, liquidity, inducement ----
-        htf_swings = SwingDetector.detect_swings(htf_df, lookback=5)
+        htf_swings_df = SwingDetector.detect_swings(htf_df, lookback=5)
 
-        htf_structure: MarketStructure = self._structure_detector.detect(htf_df)
-        htf_bias = self._determine_htf_bias(htf_structure)
+        # Convert swings DataFrame to list-of-dicts for StructureDetector
+        htf_swing_dicts: List[dict] = []
+        for _, row in htf_swings_df.iterrows():
+            htf_swing_dicts.append({
+                "type": row["swing_type"],
+                "price": float(row["price"]),
+                "bar_idx": int(row.name) if isinstance(row.name, (int, np.integer)) else 0,
+                "timestamp": row["timestamp"],
+            })
+
+        htf_breaks, htf_ms = self._structure_detector.detect_structure(htf_df, htf_swing_dicts)
+        htf_bias = self._determine_htf_bias(htf_ms)
         htf_bias_clear = htf_bias in ("bullish", "bearish")
 
         if not htf_bias_clear:
             return None
 
-        # Map liquidity pools and detect inducement levels on HTF
-        liquidity_pools: List[LiquidityPool] = self._liquidity_mapper.map(htf_df, htf_swings)
-        inducement_levels = self._inducement_detector.detect(htf_df, htf_swings)
+        # Map liquidity pools on HTF (map_pools expects swings DF with 'type' column)
+        swings_for_mapper = htf_swings_df.copy()
+        if not swings_for_mapper.empty:
+            swings_for_mapper["type"] = swings_for_mapper["swing_type"].map(
+                {"high": "swing_high", "low": "swing_low"}
+            )
+        liquidity_pools: List[LiquidityPool] = self._liquidity_mapper.map_pools(
+            htf_df, swings=swings_for_mapper
+        )
 
-        # ---- Step 3: Check for recent inducement sweep ----
+        # Detect inducement levels on HTF
+        inducement_levels = self._inducement_detector.detect_inducement(
+            htf_df, htf_swing_dicts, htf_breaks
+        )
+
+        # ---- Step 3: Check for recent liquidity sweep ----
         lookback_bars = min(10, current_bar_idx + 1)
         ltf_window = ltf_df.iloc[max(0, current_bar_idx - lookback_bars + 1): current_bar_idx + 1]
 
-        sweep: Optional[Sweep] = self._sweep_detector.detect(
-            ltf_window, liquidity_pools, inducement_levels
-        )
+        sweeps = self._sweep_detector.detect_sweeps(ltf_window, liquidity_pools)
 
-        if sweep is None:
+        if not sweeps:
             return None
 
+        sweep = sweeps[0]  # Take the most recent sweep
         inducement_swept = True
-        sweep_price = float(sweep.price)
-        inducement_level = float(sweep.level)
+        sweep_price = float(sweep.sweep_price)
+        inducement_level = float(sweep.pool.price)
 
         # ---- Step 4: Displacement + LTF CHoCH confirmation ----
-        displacement = self._displacement_detector.detect(ltf_df, current_bar_idx)
-        if displacement is None:
-            return None
-
-        ltf_structure: MarketStructure = self._structure_detector.detect(
-            ltf_df.iloc[max(0, current_bar_idx - 50): current_bar_idx + 1]
+        displacements = self._displacement_detector.detect_displacements(
+            ltf_df.iloc[max(0, current_bar_idx - 20): current_bar_idx + 1]
         )
-        ltf_choch = self._find_choch(ltf_structure, htf_bias)
-        ltf_confirmed = ltf_choch is not None
-
-        if not ltf_confirmed:
+        if not displacements:
             return None
+
+        # LTF structure for CHoCH detection
+        ltf_slice = ltf_df.iloc[max(0, current_bar_idx - 50): current_bar_idx + 1].reset_index(drop=True)
+        ltf_swings_df = SwingDetector.detect_swings(ltf_slice, lookback=3)
+        ltf_swing_dicts: List[dict] = []
+        for _, row in ltf_swings_df.iterrows():
+            ltf_swing_dicts.append({
+                "type": row["swing_type"],
+                "price": float(row["price"]),
+                "bar_idx": int(row.name) if isinstance(row.name, (int, np.integer)) else 0,
+                "timestamp": row["timestamp"],
+            })
+        ltf_breaks, ltf_ms = self._structure_detector.detect_structure(ltf_slice, ltf_swing_dicts)
+
+        # Check for CHoCH aligned with HTF bias
+        choch_found = False
+        for sb in reversed(ltf_breaks):
+            if sb.break_type == "choch":
+                if htf_bias == "bullish" and sb.direction == "bullish":
+                    choch_found = True
+                    break
+                if htf_bias == "bearish" and sb.direction == "bearish":
+                    choch_found = True
+                    break
+
+        if not choch_found:
+            return None
+
+        ltf_confirmed = True
 
         # ---- Step 5: Find valid OB / FVG entry zone ----
         direction = "long" if htf_bias == "bullish" else "short"
 
-        order_blocks: List[OrderBlock] = self._ob_detector.detect(ltf_df, current_bar_idx)
-        fvgs: List[FairValueGap] = self._fvg_detector.detect(ltf_df, current_bar_idx)
+        # Detect FVGs and OBs on LTF
+        ltf_fvgs = FVGDetector.detect_fvgs(ltf_df, min_gap_atr_mult=0.25)
+        ltf_obs = OrderBlockDetector.detect_order_blocks(ltf_df, ltf_fvgs, displacement_atr_mult=2.0)
+
+        # Filter to recent and unmitigated
+        order_blocks: List[OrderBlock] = [ob for ob in ltf_obs if not ob.mitigated]
+        fvgs: List[FairValueGap] = [fvg for fvg in ltf_fvgs if not fvg.filled]
 
         entry_zone, entry_model, setup_type = self._select_entry_zone(
             direction, order_blocks, fvgs, current_bar, sweep
@@ -581,14 +628,13 @@ class LITStrategy:
 
         Returns ``'bullish'``, ``'bearish'``, or ``'neutral'``.
         """
-        if hasattr(structure, "bias"):
-            return str(structure.bias).lower()
-        if hasattr(structure, "trend"):
-            trend = str(structure.trend).lower()
-            if "bull" in trend or "up" in trend:
-                return "bullish"
-            if "bear" in trend or "down" in trend:
-                return "bearish"
+        # MarketStructure is an enum with values like 'bullish', 'bearish', 'undefined'
+        val = structure.value if hasattr(structure, "value") else str(structure)
+        val = val.lower()
+        if "bull" in val:
+            return "bullish"
+        if "bear" in val:
+            return "bearish"
         return "neutral"
 
     @staticmethod
@@ -715,13 +761,13 @@ class LITStrategy:
 
         # Model B: Standalone OB
         if valid_obs:
-            sweep_price = float(sweep.price)
+            sweep_price = float(sweep.sweep_price)
             best_ob = min(valid_obs, key=lambda x: abs((x[1][0] + x[1][1]) / 2 - sweep_price))
             return best_ob[1], "B", "equal_hl_trap"
 
         # Model C: Standalone FVG
         if valid_fvgs:
-            sweep_price = float(sweep.price)
+            sweep_price = float(sweep.sweep_price)
             best_fvg = min(valid_fvgs, key=lambda x: abs((x[1][0] + x[1][1]) / 2 - sweep_price))
             return best_fvg[1], "C", "internal_external"
 
