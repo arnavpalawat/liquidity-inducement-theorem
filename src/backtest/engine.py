@@ -29,6 +29,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from src.backtest.kelly import KellyMetrics, KellyMode, KellySizer
+
 logger = logging.getLogger(__name__)
 
 
@@ -110,6 +112,9 @@ class BacktestResult:
     longest_win_streak: int = 0
     longest_loss_streak: int = 0
     avg_trade_duration: float = 0.0
+
+    # Kelly Criterion metrics
+    kelly_metrics: Optional[KellyMetrics] = None
 
     def as_dict(self) -> Dict[str, Any]:
         """Serialize the result to a plain dictionary (compatible with main.py)."""
@@ -230,6 +235,11 @@ class BacktestEngine:
         Transaction cost assumptions (default CostModel()).
     risk_pct : float
         Risk per trade as a percentage of current equity (default 1.0 = 1%).
+        Ignored when ``kelly_sizer`` is provided.
+    kelly_sizer : KellySizer, optional
+        Dynamic Kelly Criterion position sizer. When provided, overrides
+        ``risk_pct`` with an adaptive Kelly-derived risk percentage that
+        updates after each closed trade.
     """
 
     def __init__(
@@ -237,10 +247,12 @@ class BacktestEngine:
         initial_balance: float = 10_000.0,
         cost_model: Optional[CostModel] = None,
         risk_pct: float = 1.0,
+        kelly_sizer: Optional[KellySizer] = None,
     ) -> None:
         self.initial_balance = initial_balance
         self.cost_model = cost_model if cost_model is not None else CostModel()
         self.risk_pct = risk_pct
+        self.kelly_sizer = kelly_sizer
 
     # ------------------------------------------------------------------
     # Public API
@@ -296,6 +308,10 @@ class BacktestEngine:
         closed_trades: List[Dict[str, Any]] = []
         trade_counter = 0
 
+        # Initialize Kelly sizer if provided
+        if self.kelly_sizer is not None:
+            self.kelly_sizer.initialize(self.initial_balance)
+
         # HTF DataFrame: default to df itself (strategies that need a
         # separate HTF feed should receive it via detector_results or
         # a custom wrapper).
@@ -327,7 +343,15 @@ class BacktestEngine:
                 self._update_position(pos, bar_high, bar_low, bar_close, bar_ts)
                 if not pos.is_open:
                     balance += pos.realized_pnl
-                    closed_trades.append(self._position_to_trade_record(pos))
+                    trade_rec = self._position_to_trade_record(pos)
+                    closed_trades.append(trade_rec)
+                    # Feed result to Kelly sizer for adaptive sizing
+                    if self.kelly_sizer is not None:
+                        self.kelly_sizer.record_trade(
+                            r_multiple=pos.realized_r,
+                            setup_type=pos.signal_data.get("setup_type", ""),
+                        )
+                        self.kelly_sizer.update_equity(balance)
                 else:
                     still_open.append(pos)
             open_positions = still_open
@@ -364,8 +388,24 @@ class BacktestEngine:
             if signal.direction == "short" and stop_loss <= entry_price:
                 continue
 
-            risk_amount = balance * (self.risk_pct / 100.0)
-            lot_size = risk_amount / risk_per_unit
+            # Determine risk percentage: Kelly-derived or fixed
+            if self.kelly_sizer is not None:
+                self.kelly_sizer.update_equity(balance)
+                if self.kelly_sizer.should_halt():
+                    continue  # drawdown circuit breaker
+                setup_type = getattr(signal, "setup_type", "")
+                current_risk_pct = self.kelly_sizer.get_risk_pct(setup_type)
+            else:
+                current_risk_pct = self.risk_pct
+
+            risk_amount = balance * (current_risk_pct / 100.0)
+            # Convert risk to pips and size accordingly.
+            # For FX: 1 standard lot = 100,000 units, pip value = $10/lot.
+            # lot_size here represents standard lots.
+            pip_size = self.cost_model.pip_size
+            risk_pips = risk_per_unit / pip_size if pip_size > 0 else risk_per_unit
+            pip_value_per_lot = pip_size * 100_000  # $10 for pip_size=0.0001
+            lot_size = risk_amount / (risk_pips * pip_value_per_lot) if (risk_pips * pip_value_per_lot) > 0 else 0.0
             if lot_size <= 0 or balance <= 0:
                 continue
 
@@ -394,7 +434,7 @@ class BacktestEngine:
                 tp3=float(signal.tp3),
                 lot_size=lot_size,
                 remaining_lots=lot_size,
-                risk_pct_used=self.risk_pct,
+                risk_pct_used=current_risk_pct,
                 entry_bar_idx=bar_idx,
                 entry_timestamp=bar_ts,
                 signal_data={
@@ -635,7 +675,9 @@ class BacktestEngine:
             pnl_per_unit = pos.entry_price - price
 
         r_multiple = pnl_per_unit / risk_per_unit if risk_per_unit > 0 else 0.0
-        realized = pnl_per_unit * lots
+        # PnL in account currency: pips * pip_value_per_lot * lots
+        pip_value_per_lot = self.cost_model.pip_size * 100_000  # e.g. $10/lot for 0.0001
+        realized = pnl_per_unit / self.cost_model.pip_size * pip_value_per_lot * lots if self.cost_model.pip_size > 0 else pnl_per_unit * lots
 
         pos.fills.append({
             "timestamp": timestamp,

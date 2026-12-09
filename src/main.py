@@ -400,7 +400,7 @@ def _run_strategies(
     engine = BacktestEngine()
 
     # LIT ISR (full strategy)
-    lit_strategy = LITStrategy()
+    lit_strategy = LITStrategy(detector_results=detector_results)
     strategy_results["LIT_ISR"] = engine.run(df, lit_strategy, detector_results=detector_results)
 
     # Benchmarks

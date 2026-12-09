@@ -1,0 +1,1214 @@
+// This Pine Script™ code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © LIT Backtesting System — Liquidity Inducement Theorem Indicator
+
+//@version=6
+indicator("LIT - Liquidity Inducement Theorem", shorttitle="LIT", overlay=true,
+  max_lines_count=500, max_labels_count=500, max_boxes_count=500)
+
+// =========================================================================
+// INPUTS
+// =========================================================================
+
+// --- Swing Detection ---
+GRP_SW = "Swing Detection"
+i_swing_lookback  = input.int(5, "Lookback", minval=1, maxval=20, group=GRP_SW)
+i_show_swings     = input.bool(true, "Show Swing Points", group=GRP_SW)
+
+// --- Equal Levels ---
+GRP_EQ = "Equal Levels"
+i_eq_tol_mult     = input.float(0.1, "Tolerance (ATR mult)", minval=0.01, step=0.01, group=GRP_EQ)
+i_show_eq_levels  = input.bool(true, "Show Equal Levels", group=GRP_EQ)
+
+// --- Liquidity Pools ---
+GRP_LIQ = "Liquidity Pools"
+i_show_pools      = input.bool(true, "Show Liquidity Pools", group=GRP_LIQ)
+i_max_pool_lines  = input.int(20, "Max Pool Lines", minval=5, maxval=50, group=GRP_LIQ)
+i_recency_wt      = input.float(0.4, "Recency Weight", minval=0.0, maxval=1.0, step=0.1, group=GRP_LIQ)
+i_touches_wt      = input.float(0.3, "Touches Weight", minval=0.0, maxval=1.0, step=0.1, group=GRP_LIQ)
+i_proximity_wt    = input.float(0.3, "Proximity Weight", minval=0.0, maxval=1.0, step=0.1, group=GRP_LIQ)
+
+// --- Sweep Detection ---
+GRP_SWP = "Sweep Detection"
+i_min_exceed_pips = input.float(1.0, "Min Exceed (pips)", minval=0.1, step=0.1, group=GRP_SWP)
+i_max_bars_close  = input.int(5, "Max Bars to Close", minval=1, maxval=20, group=GRP_SWP)
+i_pip_size        = input.float(0.0001, "Pip Size", group=GRP_SWP,
+  tooltip="0.0001 for most FX, 0.01 for JPY pairs, 1.0 for indices")
+i_show_sweeps     = input.bool(true, "Show Sweeps", group=GRP_SWP)
+
+// --- FVG Detection ---
+GRP_FVG = "Fair Value Gaps"
+i_fvg_atr_mult    = input.float(0.25, "Min Gap (ATR mult)", minval=0.05, step=0.05, group=GRP_FVG)
+i_show_fvgs       = input.bool(true, "Show FVGs", group=GRP_FVG)
+i_max_fvg_boxes   = input.int(20, "Max FVG Boxes", minval=5, maxval=50, group=GRP_FVG)
+i_show_filled     = input.bool(false, "Show Filled FVGs", group=GRP_FVG)
+
+// --- Order Blocks ---
+GRP_OB = "Order Blocks"
+i_ob_disp_mult    = input.float(2.0, "Displacement ATR Mult", minval=1.0, step=0.1, group=GRP_OB)
+i_show_obs        = input.bool(true, "Show Order Blocks", group=GRP_OB)
+i_max_ob_boxes    = input.int(15, "Max OB Boxes", minval=5, maxval=30, group=GRP_OB)
+i_show_mitigated  = input.bool(false, "Show Mitigated OBs", group=GRP_OB)
+
+// --- Market Structure ---
+GRP_MS = "Market Structure (BOS / CHoCH)"
+i_body_confirm    = input.bool(true, "Body Confirm Only", group=GRP_MS)
+i_show_bos        = input.bool(true, "Show BOS", group=GRP_MS)
+i_show_choch      = input.bool(true, "Show CHoCH", group=GRP_MS)
+
+// --- Displacement ---
+GRP_DSP = "Displacement"
+i_disp_atr_min    = input.float(1.5, "Min Body (ATR mult)", minval=1.0, step=0.1, group=GRP_DSP)
+i_disp_max_wick   = input.float(0.5, "Max Wick Ratio", minval=0.1, maxval=1.0, step=0.1, group=GRP_DSP)
+i_show_disp       = input.bool(true, "Show Displacement", group=GRP_DSP)
+
+// --- Inducement ---
+GRP_IND = "Inducement"
+i_show_inducements = input.bool(true, "Show Inducements", group=GRP_IND)
+i_eq_ind_tol       = input.float(0.0005, "Equal Level Tolerance", minval=0.0001, step=0.0001, group=GRP_IND)
+
+// --- Display ---
+GRP_CLR = "Colors"
+i_bull_color      = input.color(#26a69a, "Bullish", group=GRP_CLR)
+i_bear_color      = input.color(#ef5350, "Bearish", group=GRP_CLR)
+i_ind_color       = input.color(#ffab00, "Inducement", group=GRP_CLR)
+i_sweep_color     = input.color(#ffffff, "Sweep Marker", group=GRP_CLR)
+
+// =========================================================================
+// USER-DEFINED TYPES
+// =========================================================================
+
+type SwingPoint
+    int    bar_idx
+    float  price
+    string swing_type  // "high" or "low"
+    int    strength
+    label  draw_label = na
+
+type EqualLevel
+    float  price
+    string level_type  // "equal_highs" or "equal_lows"
+    int    count
+    int    last_bar_idx
+    line   draw_line = na
+
+type LiqPool
+    float  price
+    string pool_type   // "bsl" or "ssl"
+    string source      // "swing_high", "swing_low", "equal_high", "equal_low"
+    int    created_bar
+    int    touches
+    bool   swept       = false
+    int    swept_bar   = 0
+    float  rank_score  = 0.0
+    line   draw_line   = na
+
+type PendingSweep
+    int    pool_idx       // index into g_pools
+    int    sweep_bar      // bar where high/low exceeded pool
+    float  sweep_price    // the extreme price
+    int    bars_elapsed   = 0
+    string pool_type      // "bsl" or "ssl"
+
+type SweepEvent
+    int    sweep_bar
+    float  sweep_price
+    float  close_back_price
+    string sweep_type  // "wick_sweep", "multi_bar_sweep", "aggressive_sweep"
+    string pool_type   // "bsl" or "ssl"
+    int    bars_to_close
+    label  draw_label = na
+
+type FVG
+    string gap_type    // "bullish" or "bearish"
+    float  top_price
+    float  bottom_price
+    float  midpoint
+    int    created_bar
+    int    candle1_bar
+    int    candle3_bar
+    bool   filled      = false
+    int    filled_bar  = 0
+    box    draw_box    = na
+
+type OB
+    string ob_type     // "bullish" or "bearish"
+    float  top_price
+    float  bottom_price
+    int    created_bar
+    bool   mitigated     = false
+    int    mitigated_bar = 0
+    bool   took_liquidity = true
+    bool   has_fvg       = true
+    string zone_type   = "equilibrium"  // "premium", "discount", "equilibrium"
+    box    draw_box    = na
+
+type StructBreak
+    string break_type  // "bos" or "choch"
+    string direction   // "bullish" or "bearish"
+    float  break_price
+    int    break_bar
+    float  swing_price
+    int    swing_bar
+    line   draw_line = na
+    label  draw_label = na
+
+type Disp
+    string direction   // "bullish" or "bearish"
+    string strength    // "weak", "moderate", "strong"
+    int    start_bar
+    int    end_bar
+    float  atr_multiple
+
+type Induce
+    float  price
+    int    bar_idx
+    string ind_type    // "first_pullback", "equal_level"
+    string bos_direction  // "bullish" or "bearish"
+    bool   swept       = false
+    int    swept_bar   = 0
+    line   draw_line   = na
+
+// =========================================================================
+// GLOBAL STATE
+// =========================================================================
+
+var array<SwingPoint>    g_swings      = array.new<SwingPoint>()
+var array<EqualLevel>    g_eq_levels   = array.new<EqualLevel>()
+var array<LiqPool>       g_pools       = array.new<LiqPool>()
+var array<PendingSweep>  g_pending_swp = array.new<PendingSweep>()
+var array<SweepEvent>    g_sweeps      = array.new<SweepEvent>()
+var array<FVG>           g_fvgs        = array.new<FVG>()
+var array<OB>            g_obs         = array.new<OB>()
+var array<StructBreak>   g_breaks      = array.new<StructBreak>()
+var array<Disp>          g_disps       = array.new<Disp>()
+var array<Induce>        g_inducements = array.new<Induce>()
+
+var int g_prevailing = 0  // 0=undefined, 1=bullish, -1=bearish
+
+// Latest unbroken swing tracking for structure detection
+var float g_latest_ub_high_price = na
+var int   g_latest_ub_high_bar   = na
+var float g_latest_ub_low_price  = na
+var int   g_latest_ub_low_bar    = na
+
+// Pending BOS for inducement tracking: waiting for first pullback swing
+type PendingBOS
+    string direction   // "bullish" or "bearish"
+    int    break_bar
+    bool   fulfilled   = false
+
+var array<PendingBOS> g_pending_bos = array.new<PendingBOS>()
+
+// =========================================================================
+// HELPERS
+// =========================================================================
+
+atr_val = ta.atr(14)
+median_atr = ta.sma(atr_val, 100)  // approximation of rolling median
+
+f_is_inside(int offset) =>
+    high[offset] <= high[offset + 1] and low[offset] >= low[offset + 1]
+
+f_body(int offset) =>
+    math.abs(close[offset] - open[offset])
+
+f_upper_wick(int offset) =>
+    high[offset] - math.max(open[offset], close[offset])
+
+f_lower_wick(int offset) =>
+    math.min(open[offset], close[offset]) - low[offset]
+
+f_is_bullish(int offset) =>
+    close[offset] > open[offset]
+
+f_is_bearish(int offset) =>
+    close[offset] < open[offset]
+
+// Cap an array to max_size by removing oldest (index 0) entries
+f_cap_array(array<SwingPoint> arr, int max_size) =>
+    while array.size(arr) > max_size
+        sp = array.shift(arr)
+        if not na(sp.draw_label)
+            label.delete(sp.draw_label)
+
+f_cap_liqpool(array<LiqPool> arr, int max_size) =>
+    while array.size(arr) > max_size
+        p = array.shift(arr)
+        if not na(p.draw_line)
+            line.delete(p.draw_line)
+
+f_cap_fvg(array<FVG> arr, int max_size) =>
+    while array.size(arr) > max_size
+        f = array.shift(arr)
+        if not na(f.draw_box)
+            box.delete(f.draw_box)
+
+f_cap_ob(array<OB> arr, int max_size) =>
+    while array.size(arr) > max_size
+        o = array.shift(arr)
+        if not na(o.draw_box)
+            box.delete(o.draw_box)
+
+f_cap_breaks(array<StructBreak> arr, int max_size) =>
+    while array.size(arr) > max_size
+        b = array.shift(arr)
+        if not na(b.draw_line)
+            line.delete(b.draw_line)
+        if not na(b.draw_label)
+            label.delete(b.draw_label)
+
+f_cap_induce(array<Induce> arr, int max_size) =>
+    while array.size(arr) > max_size
+        ind = array.shift(arr)
+        if not na(ind.draw_line)
+            line.delete(ind.draw_line)
+
+// =========================================================================
+// 1. SWING DETECTION
+// =========================================================================
+// Swings are confirmed `i_swing_lookback` bars late (need right side).
+
+var bool new_swing_high = false
+var bool new_swing_low  = false
+new_swing_high := false
+new_swing_low  := false
+
+if bar_index >= i_swing_lookback * 2
+    candidate_offset = i_swing_lookback  // the bar we're checking
+    // Skip if candidate is inside bar
+    if not f_is_inside(candidate_offset)
+        // --- Check swing high ---
+        is_sh = true
+        sh_strength = 0
+        for k = 1 to i_swing_lookback
+            // Left side
+            left_off = candidate_offset + k
+            if left_off >= 500
+                is_sh := false
+                break
+            // Skip inside bars on left
+            actual_left = left_off
+            while actual_left < 500 and f_is_inside(actual_left)
+                actual_left += 1
+            if actual_left >= 500 or high[candidate_offset] <= high[actual_left]
+                is_sh := false
+                break
+            // Right side
+            right_off = candidate_offset - k
+            if right_off < 0
+                is_sh := false
+                break
+            actual_right = right_off
+            while actual_right > 0 and f_is_inside(actual_right)
+                actual_right -= 1
+            if high[candidate_offset] <= high[actual_right]
+                is_sh := false
+                break
+            sh_strength += 1
+
+        if is_sh
+            new_swing_high := true
+            sp = SwingPoint.new(
+              bar_idx    = bar_index - candidate_offset,
+              price      = high[candidate_offset],
+              swing_type = "high",
+              strength   = sh_strength)
+            if i_show_swings
+                sp.draw_label := label.new(
+                  x     = bar_index - candidate_offset,
+                  y     = high[candidate_offset],
+                  text  = "",
+                  style = label.style_triangledown,
+                  color = i_bear_color,
+                  size  = size.tiny)
+            array.push(g_swings, sp)
+            f_cap_array(g_swings, 200)
+
+        // --- Check swing low ---
+        is_sl = true
+        sl_strength = 0
+        for k = 1 to i_swing_lookback
+            left_off = candidate_offset + k
+            if left_off >= 500
+                is_sl := false
+                break
+            actual_left = left_off
+            while actual_left < 500 and f_is_inside(actual_left)
+                actual_left += 1
+            if actual_left >= 500 or low[candidate_offset] >= low[actual_left]
+                is_sl := false
+                break
+            right_off = candidate_offset - k
+            if right_off < 0
+                is_sl := false
+                break
+            actual_right = right_off
+            while actual_right > 0 and f_is_inside(actual_right)
+                actual_right -= 1
+            if low[candidate_offset] >= low[actual_right]
+                is_sl := false
+                break
+            sl_strength += 1
+
+        if is_sl
+            new_swing_low := true
+            sp = SwingPoint.new(
+              bar_idx    = bar_index - candidate_offset,
+              price      = low[candidate_offset],
+              swing_type = "low",
+              strength   = sl_strength)
+            if i_show_swings
+                sp.draw_label := label.new(
+                  x     = bar_index - candidate_offset,
+                  y     = low[candidate_offset],
+                  text  = "",
+                  style = label.style_triangleup,
+                  color = i_bull_color,
+                  size  = size.tiny)
+            array.push(g_swings, sp)
+            f_cap_array(g_swings, 200)
+
+// =========================================================================
+// 2. EQUAL LEVEL DETECTION
+// =========================================================================
+// Run when a new swing is detected.
+
+if (new_swing_high or new_swing_low) and i_show_eq_levels
+    // Clear old equal level lines
+    for i = 0 to array.size(g_eq_levels) - 1
+        eq = array.get(g_eq_levels, i)
+        if not na(eq.draw_line)
+            line.delete(eq.draw_line)
+    array.clear(g_eq_levels)
+
+    tol = nz(median_atr, atr_val) * i_eq_tol_mult
+
+    // --- Cluster swing highs ---
+    highs_arr = array.new<SwingPoint>()
+    for i = 0 to array.size(g_swings) - 1
+        s = array.get(g_swings, i)
+        if s.swing_type == "high"
+            array.push(highs_arr, s)
+    // Simple insertion sort by price
+    for i = 1 to array.size(highs_arr) - 1
+        j = i
+        while j > 0 and array.get(highs_arr, j).price < array.get(highs_arr, j - 1).price
+            temp = array.get(highs_arr, j)
+            array.set(highs_arr, j, array.get(highs_arr, j - 1))
+            array.set(highs_arr, j - 1, temp)
+            j -= 1
+    // Greedy clustering
+    if array.size(highs_arr) >= 2
+        cluster_start = 0
+        for i = 1 to array.size(highs_arr) - 1
+            anchor_price = array.get(highs_arr, cluster_start).price
+            curr_price   = array.get(highs_arr, i).price
+            if curr_price - anchor_price > tol or i == array.size(highs_arr) - 1
+                // Check if we should include current in cluster
+                end_i = (curr_price - anchor_price <= tol) ? i : i - 1
+                cluster_size = end_i - cluster_start + 1
+                if cluster_size >= 2
+                    sum_price = 0.0
+                    last_bar  = 0
+                    for ci = cluster_start to end_i
+                        sum_price += array.get(highs_arr, ci).price
+                        last_bar := math.max(last_bar, array.get(highs_arr, ci).bar_idx)
+                    avg_price = sum_price / cluster_size
+                    eq = EqualLevel.new(
+                      price      = avg_price,
+                      level_type = "equal_highs",
+                      count      = cluster_size,
+                      last_bar_idx = last_bar)
+                    eq.draw_line := line.new(
+                      x1    = last_bar - 20,
+                      y1    = avg_price,
+                      x2    = bar_index,
+                      y2    = avg_price,
+                      color = color.new(i_bear_color, 50),
+                      style = line.style_dotted,
+                      width = 1)
+                    array.push(g_eq_levels, eq)
+                if curr_price - anchor_price > tol
+                    cluster_start := i
+
+    // --- Cluster swing lows ---
+    lows_arr = array.new<SwingPoint>()
+    for i = 0 to array.size(g_swings) - 1
+        s = array.get(g_swings, i)
+        if s.swing_type == "low"
+            array.push(lows_arr, s)
+    for i = 1 to array.size(lows_arr) - 1
+        j = i
+        while j > 0 and array.get(lows_arr, j).price < array.get(lows_arr, j - 1).price
+            temp = array.get(lows_arr, j)
+            array.set(lows_arr, j, array.get(lows_arr, j - 1))
+            array.set(lows_arr, j - 1, temp)
+            j -= 1
+    if array.size(lows_arr) >= 2
+        cluster_start = 0
+        for i = 1 to array.size(lows_arr) - 1
+            anchor_price = array.get(lows_arr, cluster_start).price
+            curr_price   = array.get(lows_arr, i).price
+            if curr_price - anchor_price > tol or i == array.size(lows_arr) - 1
+                end_i = (curr_price - anchor_price <= tol) ? i : i - 1
+                cluster_size = end_i - cluster_start + 1
+                if cluster_size >= 2
+                    sum_price = 0.0
+                    last_bar  = 0
+                    for ci = cluster_start to end_i
+                        sum_price += array.get(lows_arr, ci).price
+                        last_bar := math.max(last_bar, array.get(lows_arr, ci).bar_idx)
+                    avg_price = sum_price / cluster_size
+                    eq = EqualLevel.new(
+                      price      = avg_price,
+                      level_type = "equal_lows",
+                      count      = cluster_size,
+                      last_bar_idx = last_bar)
+                    eq.draw_line := line.new(
+                      x1    = last_bar - 20,
+                      y1    = avg_price,
+                      x2    = bar_index,
+                      y2    = avg_price,
+                      color = color.new(i_bull_color, 50),
+                      style = line.style_dotted,
+                      width = 1)
+                    array.push(g_eq_levels, eq)
+                if curr_price - anchor_price > tol
+                    cluster_start := i
+
+// =========================================================================
+// 3. LIQUIDITY POOL MAPPING
+// =========================================================================
+// Convert swings + equal levels into ranked liquidity pools.
+
+if (new_swing_high or new_swing_low) and i_show_pools
+    // Delete old pool lines
+    for i = 0 to array.size(g_pools) - 1
+        p = array.get(g_pools, i)
+        if not na(p.draw_line)
+            line.delete(p.draw_line)
+    array.clear(g_pools)
+
+    // Create pools from swings
+    for i = 0 to array.size(g_swings) - 1
+        s = array.get(g_swings, i)
+        pt = s.swing_type == "high" ? "bsl" : "ssl"
+        src = s.swing_type == "high" ? "swing_high" : "swing_low"
+        pool = LiqPool.new(
+          price       = s.price,
+          pool_type   = pt,
+          source      = src,
+          created_bar = s.bar_idx,
+          touches     = 1)
+        array.push(g_pools, pool)
+
+    // Add equal level pools with extra touches
+    for i = 0 to array.size(g_eq_levels) - 1
+        eq = array.get(g_eq_levels, i)
+        pt = eq.level_type == "equal_highs" ? "bsl" : "ssl"
+        src = eq.level_type == "equal_highs" ? "equal_high" : "equal_low"
+        pool = LiqPool.new(
+          price       = eq.price,
+          pool_type   = pt,
+          source      = src,
+          created_bar = eq.last_bar_idx,
+          touches     = eq.count)
+        array.push(g_pools, pool)
+
+    // Rank pools
+    max_bar_age  = 1.0
+    max_touches  = 1.0
+    max_distance = 1.0
+    for i = 0 to array.size(g_pools) - 1
+        p = array.get(g_pools, i)
+        age = bar_index - p.created_bar
+        max_bar_age  := math.max(max_bar_age, age)
+        max_touches  := math.max(max_touches, p.touches)
+        max_distance := math.max(max_distance, math.abs(close - p.price))
+
+    for i = 0 to array.size(g_pools) - 1
+        p = array.get(g_pools, i)
+        recency_n  = 1.0 - (bar_index - p.created_bar) / max_bar_age
+        touches_n  = p.touches / max_touches
+        proximity_n = 1.0 - math.abs(close - p.price) / max_distance
+        p.rank_score := i_recency_wt * recency_n + i_touches_wt * touches_n + i_proximity_wt * proximity_n
+
+    // Sort by rank (simple selection sort on small array)
+    for i = 0 to array.size(g_pools) - 2
+        max_idx = i
+        for j = i + 1 to array.size(g_pools) - 1
+            if array.get(g_pools, j).rank_score > array.get(g_pools, max_idx).rank_score
+                max_idx := j
+        if max_idx != i
+            temp = array.get(g_pools, i)
+            array.set(g_pools, i, array.get(g_pools, max_idx))
+            array.set(g_pools, max_idx, temp)
+
+    // Draw top-N pool lines
+    draw_count = math.min(i_max_pool_lines, array.size(g_pools))
+    for i = 0 to draw_count - 1
+        p = array.get(g_pools, i)
+        if not p.swept
+            clr = p.pool_type == "bsl" ? color.new(i_bear_color, 40) : color.new(i_bull_color, 40)
+            p.draw_line := line.new(
+              x1    = p.created_bar,
+              y1    = p.price,
+              x2    = bar_index,
+              y2    = p.price,
+              color = clr,
+              style = line.style_dotted,
+              width = 1)
+
+// Extend pool lines each bar
+if i_show_pools
+    for i = 0 to array.size(g_pools) - 1
+        p = array.get(g_pools, i)
+        if not na(p.draw_line) and not p.swept
+            line.set_x2(p.draw_line, bar_index)
+
+// =========================================================================
+// 4. FVG DETECTION
+// =========================================================================
+
+if bar_index >= 2 and not na(atr_val) and i_show_fvgs
+    // Skip inside bars: use bars [2], [1], [0] but skip if inside
+    c1_off = 2
+    c3_off = 0
+    min_gap = atr_val * i_fvg_atr_mult
+
+    if not f_is_inside(1)  // middle candle should not be inside
+        // Bullish FVG: C3 low > C1 high
+        if low[c3_off] > high[c1_off]
+            gap_size = low[c3_off] - high[c1_off]
+            if gap_size >= min_gap
+                fvg = FVG.new(
+                  gap_type     = "bullish",
+                  top_price    = low[c3_off],
+                  bottom_price = high[c1_off],
+                  midpoint     = (low[c3_off] + high[c1_off]) / 2,
+                  created_bar  = bar_index - 1,
+                  candle1_bar  = bar_index - c1_off,
+                  candle3_bar  = bar_index - c3_off)
+                fvg.draw_box := box.new(
+                  left   = bar_index - c1_off,
+                  top    = low[c3_off],
+                  right  = bar_index + 10,
+                  bottom = high[c1_off],
+                  bgcolor = color.new(i_bull_color, 85),
+                  border_color = color.new(i_bull_color, 60),
+                  border_width = 1)
+                array.push(g_fvgs, fvg)
+                f_cap_fvg(g_fvgs, i_max_fvg_boxes * 2)
+
+        // Bearish FVG: C3 high < C1 low
+        if high[c3_off] < low[c1_off]
+            gap_size = low[c1_off] - high[c3_off]
+            if gap_size >= min_gap
+                fvg = FVG.new(
+                  gap_type     = "bearish",
+                  top_price    = low[c1_off],
+                  bottom_price = high[c3_off],
+                  midpoint     = (low[c1_off] + high[c3_off]) / 2,
+                  created_bar  = bar_index - 1,
+                  candle1_bar  = bar_index - c1_off,
+                  candle3_bar  = bar_index - c3_off)
+                fvg.draw_box := box.new(
+                  left   = bar_index - c1_off,
+                  top    = low[c1_off],
+                  right  = bar_index + 10,
+                  bottom = high[c3_off],
+                  bgcolor = color.new(i_bear_color, 85),
+                  border_color = color.new(i_bear_color, 60),
+                  border_width = 1)
+                array.push(g_fvgs, fvg)
+                f_cap_fvg(g_fvgs, i_max_fvg_boxes * 2)
+
+// Update FVG fill status and extend boxes
+if i_show_fvgs
+    for i = array.size(g_fvgs) - 1 to 0
+        fvg = array.get(g_fvgs, i)
+        if not fvg.filled
+            // Check fill
+            if fvg.gap_type == "bullish" and low <= fvg.bottom_price
+                fvg.filled    := true
+                fvg.filled_bar := bar_index
+            if fvg.gap_type == "bearish" and high >= fvg.top_price
+                fvg.filled    := true
+                fvg.filled_bar := bar_index
+            // Extend box right edge
+            if not na(fvg.draw_box) and not fvg.filled
+                box.set_right(fvg.draw_box, bar_index + 5)
+        if fvg.filled and not i_show_filled and not na(fvg.draw_box)
+            box.delete(fvg.draw_box)
+            fvg.draw_box := na
+
+// =========================================================================
+// 5. DISPLACEMENT DETECTION
+// =========================================================================
+
+var bool is_displacement = false
+is_displacement := false
+
+if not na(atr_val) and i_show_disp
+    body = f_body(0)
+    if atr_val > 0 and body / atr_val >= i_disp_atr_min
+        body_val = body > 0 ? body : 1e-10
+        uw = f_upper_wick(0)
+        lw = f_lower_wick(0)
+        if math.max(uw, lw) / body_val <= i_disp_max_wick
+            is_displacement := true
+            dir = f_is_bullish(0) ? "bullish" : "bearish"
+            mult = body / atr_val
+            str_val = mult >= 3.0 ? "strong" : mult >= 2.0 ? "moderate" : "weak"
+            d = Disp.new(
+              direction    = dir,
+              strength     = str_val,
+              start_bar    = bar_index,
+              end_bar      = bar_index,
+              atr_multiple = mult)
+            array.push(g_disps, d)
+            if array.size(g_disps) > 100
+                array.shift(g_disps)
+
+// Color displacement bars
+bgcolor(is_displacement and i_show_disp ?
+  (f_is_bullish(0) ? color.new(i_bull_color, 90) : color.new(i_bear_color, 90)) : na)
+
+// =========================================================================
+// 6. MARKET STRUCTURE DETECTION (BOS / CHoCH)
+// =========================================================================
+
+var bool new_bos   = false
+var bool new_choch = false
+var string last_break_dir = ""
+new_bos   := false
+new_choch := false
+
+// Register new swings into structure tracking
+if new_swing_high
+    latest_sh = array.get(g_swings, array.size(g_swings) - 1)
+    if latest_sh.swing_type == "high"
+        g_latest_ub_high_price := latest_sh.price
+        g_latest_ub_high_bar   := latest_sh.bar_idx
+
+if new_swing_low
+    // Find the last swing low (may not be the very last if both high and low detected)
+    for i = array.size(g_swings) - 1 to 0
+        s = array.get(g_swings, i)
+        if s.swing_type == "low"
+            g_latest_ub_low_price := s.price
+            g_latest_ub_low_bar   := s.bar_idx
+            break
+
+// Check for bullish break
+if not na(g_latest_ub_high_price) and not na(g_latest_ub_high_bar)
+    if g_latest_ub_high_bar < bar_index and close > g_latest_ub_high_price
+        btype = g_prevailing == -1 ? "choch" : "bos"
+        brk = StructBreak.new(
+          break_type  = btype,
+          direction   = "bullish",
+          break_price = close,
+          break_bar   = bar_index,
+          swing_price = g_latest_ub_high_price,
+          swing_bar   = g_latest_ub_high_bar)
+
+        show_it = (btype == "bos" and i_show_bos) or (btype == "choch" and i_show_choch)
+        if show_it
+            clr = i_bull_color
+            sty = btype == "choch" ? line.style_dashed : line.style_solid
+            brk.draw_line := line.new(
+              x1 = g_latest_ub_high_bar, y1 = g_latest_ub_high_price,
+              x2 = bar_index,            y2 = g_latest_ub_high_price,
+              color = clr, style = sty, width = 1)
+            lbl_text = btype == "choch" ? "CHoCH" : "BOS"
+            brk.draw_label := label.new(
+              x     = bar_index,
+              y     = g_latest_ub_high_price,
+              text  = lbl_text,
+              style = label.style_label_down,
+              color = color.new(clr, 20),
+              textcolor = color.white,
+              size  = size.tiny)
+
+        array.push(g_breaks, brk)
+        f_cap_breaks(g_breaks, 100)
+        g_prevailing := 1
+        last_break_dir := "bullish"
+
+        if btype == "bos"
+            new_bos := true
+            pb = PendingBOS.new(direction="bullish", break_bar=bar_index)
+            array.push(g_pending_bos, pb)
+        else
+            new_choch := true
+
+        // Clear the broken swing, find next unbroken high
+        g_latest_ub_high_price := na
+        g_latest_ub_high_bar   := na
+        for i = array.size(g_swings) - 1 to 0
+            s = array.get(g_swings, i)
+            if s.swing_type == "high" and s.bar_idx < bar_index and s.price > close
+                g_latest_ub_high_price := s.price
+                g_latest_ub_high_bar   := s.bar_idx
+                break
+
+// Check for bearish break
+if not na(g_latest_ub_low_price) and not na(g_latest_ub_low_bar)
+    if g_latest_ub_low_bar < bar_index and close < g_latest_ub_low_price
+        btype = g_prevailing == 1 ? "choch" : "bos"
+        brk = StructBreak.new(
+          break_type  = btype,
+          direction   = "bearish",
+          break_price = close,
+          break_bar   = bar_index,
+          swing_price = g_latest_ub_low_price,
+          swing_bar   = g_latest_ub_low_bar)
+
+        show_it = (btype == "bos" and i_show_bos) or (btype == "choch" and i_show_choch)
+        if show_it
+            clr = i_bear_color
+            sty = btype == "choch" ? line.style_dashed : line.style_solid
+            brk.draw_line := line.new(
+              x1 = g_latest_ub_low_bar, y1 = g_latest_ub_low_price,
+              x2 = bar_index,           y2 = g_latest_ub_low_price,
+              color = clr, style = sty, width = 1)
+            lbl_text = btype == "choch" ? "CHoCH" : "BOS"
+            brk.draw_label := label.new(
+              x     = bar_index,
+              y     = g_latest_ub_low_price,
+              text  = lbl_text,
+              style = label.style_label_up,
+              color = color.new(clr, 20),
+              textcolor = color.white,
+              size  = size.tiny)
+
+        array.push(g_breaks, brk)
+        f_cap_breaks(g_breaks, 100)
+        g_prevailing := -1
+        last_break_dir := "bearish"
+
+        if btype == "bos"
+            new_bos := true
+            pb = PendingBOS.new(direction="bearish", break_bar=bar_index)
+            array.push(g_pending_bos, pb)
+        else
+            new_choch := true
+
+        g_latest_ub_low_price := na
+        g_latest_ub_low_bar   := na
+        for i = array.size(g_swings) - 1 to 0
+            s = array.get(g_swings, i)
+            if s.swing_type == "low" and s.bar_idx < bar_index and s.price < close
+                g_latest_ub_low_price := s.price
+                g_latest_ub_low_bar   := s.bar_idx
+                break
+
+// =========================================================================
+// 7. ORDER BLOCK DETECTION
+// =========================================================================
+
+if not na(atr_val) and i_show_obs and bar_index >= 3
+    body0 = f_body(0)
+    // Check if current bar is a displacement candle
+    if atr_val > 0 and body0 / atr_val >= i_ob_disp_mult
+        is_up_disp   = f_is_bullish(0)
+        is_down_disp = f_is_bearish(0)
+
+        if is_up_disp or is_down_disp
+            // Look back for OB candle (skip inside bars)
+            ob_offset = 1
+            while ob_offset < 10 and f_is_inside(ob_offset)
+                ob_offset += 1
+
+            if ob_offset < 10
+                took_liq = false
+                valid_ob = false
+
+                if is_up_disp
+                    // Bullish OB: bearish candle that swept below previous low
+                    if f_is_bearish(ob_offset) and ob_offset + 1 < 500
+                        if low[ob_offset] < low[ob_offset + 1]
+                            took_liq := true
+                    valid_ob := took_liq
+                else
+                    // Bearish OB: bullish candle that swept above previous high
+                    if f_is_bullish(ob_offset) and ob_offset + 1 < 500
+                        if high[ob_offset] > high[ob_offset + 1]
+                            took_liq := true
+                    valid_ob := took_liq
+
+                if valid_ob
+                    // Check if FVG exists nearby
+                    has_fvg = false
+                    for fi = array.size(g_fvgs) - 1 to math.max(0, array.size(g_fvgs) - 10)
+                        fvg = array.get(g_fvgs, fi)
+                        if math.abs(fvg.created_bar - bar_index) <= 5
+                            has_fvg := true
+                            break
+
+                    if has_fvg
+                        ob_bar = bar_index - ob_offset
+                        ob_top = high[ob_offset]
+                        ob_bot = low[ob_offset]
+
+                        // Premium / Discount classification
+                        lookback_len = math.min(100, bar_index)
+                        range_high = ta.highest(high, lookback_len)
+                        range_low  = ta.lowest(low, lookback_len)
+                        equilibrium = (range_high + range_low) / 2
+                        ob_mid = (ob_top + ob_bot) / 2
+                        zone = ob_mid > equilibrium ? "premium" : ob_mid < equilibrium ? "discount" : "equilibrium"
+
+                        ob_type = is_up_disp ? "bullish" : "bearish"
+                        ob_obj = OB.new(
+                          ob_type       = ob_type,
+                          top_price     = ob_top,
+                          bottom_price  = ob_bot,
+                          created_bar   = ob_bar,
+                          took_liquidity = took_liq,
+                          has_fvg       = has_fvg,
+                          zone_type     = zone)
+
+                        clr = ob_type == "bullish" ?
+                          color.new(#2196f3, 80) : color.new(#ff9800, 80)
+                        border_clr = ob_type == "bullish" ?
+                          color.new(#2196f3, 50) : color.new(#ff9800, 50)
+                        ob_obj.draw_box := box.new(
+                          left   = ob_bar,
+                          top    = ob_top,
+                          right  = bar_index + 10,
+                          bottom = ob_bot,
+                          bgcolor = clr,
+                          border_color = border_clr,
+                          border_width = 1)
+                        array.push(g_obs, ob_obj)
+                        f_cap_ob(g_obs, i_max_ob_boxes * 2)
+
+// Update OB mitigation and extend boxes
+if i_show_obs
+    for i = array.size(g_obs) - 1 to 0
+        ob = array.get(g_obs, i)
+        if not ob.mitigated
+            if ob.ob_type == "bullish" and low <= ob.top_price
+                ob.mitigated    := true
+                ob.mitigated_bar := bar_index
+            if ob.ob_type == "bearish" and high >= ob.bottom_price
+                ob.mitigated    := true
+                ob.mitigated_bar := bar_index
+            if not na(ob.draw_box) and not ob.mitigated
+                box.set_right(ob.draw_box, bar_index + 5)
+        if ob.mitigated and not i_show_mitigated and not na(ob.draw_box)
+            box.delete(ob.draw_box)
+            ob.draw_box := na
+
+// =========================================================================
+// 8. SWEEP DETECTION
+// =========================================================================
+
+if i_show_sweeps and not na(atr_val)
+    // Check active pools for sweeps
+    for i = 0 to array.size(g_pools) - 1
+        p = array.get(g_pools, i)
+        if p.swept
+            continue
+        exceed = i_min_exceed_pips * i_pip_size
+
+        if p.pool_type == "bsl"
+            if high >= p.price + exceed
+                // BSL sweep detected
+                if close < p.price
+                    // Wick sweep (single bar)
+                    p.swept    := true
+                    p.swept_bar := bar_index
+                    evt = SweepEvent.new(
+                      sweep_bar       = bar_index,
+                      sweep_price     = high,
+                      close_back_price = close,
+                      sweep_type      = "wick_sweep",
+                      pool_type       = "bsl",
+                      bars_to_close   = 0)
+                    if i_show_sweeps
+                        evt.draw_label := label.new(
+                          x = bar_index, y = high,
+                          text = "S", style = label.style_diamond,
+                          color = i_sweep_color, textcolor = color.black,
+                          size = size.tiny)
+                    array.push(g_sweeps, evt)
+                    // Dim the pool line
+                    if not na(p.draw_line)
+                        line.set_style(p.draw_line, line.style_dashed)
+                        line.set_color(p.draw_line, color.new(i_bear_color, 80))
+                else
+                    // Start pending multi-bar sweep
+                    ps = PendingSweep.new(
+                      pool_idx    = i,
+                      sweep_bar   = bar_index,
+                      sweep_price = high,
+                      pool_type   = "bsl")
+                    array.push(g_pending_swp, ps)
+
+        if p.pool_type == "ssl"
+            if low <= p.price - exceed
+                if close > p.price
+                    p.swept    := true
+                    p.swept_bar := bar_index
+                    evt = SweepEvent.new(
+                      sweep_bar       = bar_index,
+                      sweep_price     = low,
+                      close_back_price = close,
+                      sweep_type      = "wick_sweep",
+                      pool_type       = "ssl",
+                      bars_to_close   = 0)
+                    if i_show_sweeps
+                        evt.draw_label := label.new(
+                          x = bar_index, y = low,
+                          text = "S", style = label.style_diamond,
+                          color = i_sweep_color, textcolor = color.black,
+                          size = size.tiny)
+                    array.push(g_sweeps, evt)
+                    if not na(p.draw_line)
+                        line.set_style(p.draw_line, line.style_dashed)
+                        line.set_color(p.draw_line, color.new(i_bull_color, 80))
+                else
+                    ps = PendingSweep.new(
+                      pool_idx    = i,
+                      sweep_bar   = bar_index,
+                      sweep_price = low,
+                      pool_type   = "ssl")
+                    array.push(g_pending_swp, ps)
+
+    // Process pending sweeps
+    for i = array.size(g_pending_swp) - 1 to 0
+        ps = array.get(g_pending_swp, i)
+        ps.bars_elapsed += 1
+
+        closed_back = false
+        if ps.pool_type == "bsl"
+            pool = array.get(g_pools, ps.pool_idx)
+            if close < pool.price
+                closed_back := true
+        else
+            pool = array.get(g_pools, ps.pool_idx)
+            if close > pool.price
+                closed_back := true
+
+        if closed_back
+            pool = array.get(g_pools, ps.pool_idx)
+            pool.swept    := true
+            pool.swept_bar := bar_index
+            // Classify: check if displacement bar follows
+            is_aggressive = false
+            if ps.bars_elapsed == 1 and not na(atr_val)
+                bar_range = high - low
+                if bar_range >= 1.5 * atr_val
+                    if ps.pool_type == "bsl" and f_is_bearish(0)
+                        is_aggressive := true
+                    if ps.pool_type == "ssl" and f_is_bullish(0)
+                        is_aggressive := true
+            stype = is_aggressive ? "aggressive_sweep" : "multi_bar_sweep"
+            evt = SweepEvent.new(
+              sweep_bar       = ps.sweep_bar,
+              sweep_price     = ps.sweep_price,
+              close_back_price = close,
+              sweep_type      = stype,
+              pool_type       = ps.pool_type,
+              bars_to_close   = ps.bars_elapsed)
+            if i_show_sweeps
+                y_pos = ps.pool_type == "bsl" ? ps.sweep_price : ps.sweep_price
+                evt.draw_label := label.new(
+                  x = ps.sweep_bar, y = y_pos,
+                  text = "S", style = label.style_diamond,
+                  color = i_sweep_color, textcolor = color.black,
+                  size = size.tiny)
+            array.push(g_sweeps, evt)
+            if not na(pool.draw_line)
+                line.set_style(pool.draw_line, line.style_dashed)
+                line.set_color(pool.draw_line, color.new(color.gray, 70))
+            array.remove(g_pending_swp, i)
+        else if ps.bars_elapsed >= i_max_bars_close
+            // Expired — not a valid sweep
+            array.remove(g_pending_swp, i)
+
+// =========================================================================
+// 9. INDUCEMENT DETECTION
+// =========================================================================
+
+// Check pending BOS entries for first pullback swing
+if i_show_inducements
+    for i = array.size(g_pending_bos) - 1 to 0
+        pb = array.get(g_pending_bos, i)
+        if pb.fulfilled
+            continue
+
+        // Look for a new swing in the counter-trend direction
+        found = false
+        for si = array.size(g_swings) - 1 to math.max(0, array.size(g_swings) - 5)
+            s = array.get(g_swings, si)
+            if s.bar_idx <= pb.break_bar
+                break  // too old
+            // Bullish BOS -> look for swing low
+            if pb.direction == "bullish" and s.swing_type == "low"
+                ind = Induce.new(
+                  price         = s.price,
+                  bar_idx       = s.bar_idx,
+                  ind_type      = "first_pullback",
+                  bos_direction = pb.direction)
+                ind.draw_line := line.new(
+                  x1    = s.bar_idx,
+                  y1    = s.price,
+                  x2    = bar_index,
+                  y2    = s.price,
+                  color = color.new(i_ind_color, 30),
+                  style = line.style_dotted,
+                  width = 1)
+                array.push(g_inducements, ind)
+                f_cap_induce(g_inducements, 50)
+                pb.fulfilled := true
+                found := true
+                break
+            // Bearish BOS -> look for swing high
+            if pb.direction == "bearish" and s.swing_type == "high"
+                ind = Induce.new(
+                  price         = s.price,
+                  bar_idx       = s.bar_idx,
+                  ind_type      = "first_pullback",
+                  bos_direction = pb.direction)
+                ind.draw_line := line.new(
+                  x1    = s.bar_idx,
+                  y1    = s.price,
+                  x2    = bar_index,
+                  y2    = s.price,
+                  color = color.new(i_ind_color, 30),
+                  style = line.style_dotted,
+                  width = 1)
+                array.push(g_inducements, ind)
+                f_cap_induce(g_inducements, 50)
+                pb.fulfilled := true
+                found := true
+                break
+
+    // Prune fulfilled pending BOS older than 100 bars
+    for i = array.size(g_pending_bos) - 1 to 0
+        pb = array.get(g_pending_bos, i)
+        if pb.fulfilled or (bar_index - pb.break_bar > 200)
+            array.remove(g_pending_bos, i)
+
+    // Update inducement swept status and extend lines
+    for i = array.size(g_inducements) - 1 to 0
+        ind = array.get(g_inducements, i)
+        if not ind.swept
+            if ind.bos_direction == "bullish"
+                // Swing low inducement: swept when price goes below
+                if low < ind.price
+                    ind.swept    := true
+                    ind.swept_bar := bar_index
+                    if not na(ind.draw_line)
+                        line.set_color(ind.draw_line, color.new(i_ind_color, 80))
+                        line.set_style(ind.draw_line, line.style_dashed)
+            else
+                // Swing high inducement: swept when price goes above
+                if high > ind.price
+                    ind.swept    := true
+                    ind.swept_bar := bar_index
+                    if not na(ind.draw_line)
+                        line.set_color(ind.draw_line, color.new(i_ind_color, 80))
+                        line.set_style(ind.draw_line, line.style_dashed)
+            // Extend active inducement lines
+            if not ind.swept and not na(ind.draw_line)
+                line.set_x2(ind.draw_line, bar_index)
+
+    // Equal-level inducement clustering
+    orig_len = array.size(g_inducements)
+    if orig_len >= 2
+        for i = 0 to orig_len - 2
+            ind_a = array.get(g_inducements, i)
+            for j = i + 1 to orig_len - 1
+                ind_b = array.get(g_inducements, j)
+                ref = math.abs(ind_a.price) > 0 ? math.abs(ind_a.price) : 1e-10
+                if math.abs(ind_a.price - ind_b.price) / ref <= i_eq_ind_tol
+                    // Check if already exists
+                    already = false
+                    for k = orig_len to array.size(g_inducements) - 1
+                        existing = array.get(g_inducements, k)
+                        if math.abs(existing.price - (ind_a.price + ind_b.price) / 2) < 1e-10
+                            already := true
+                            break
+                    if not already
+                        mid_p = (ind_a.price + ind_b.price) / 2
+                        eq_ind = Induce.new(
+                          price         = mid_p,
+                          bar_idx       = ind_b.bar_idx,
+                          ind_type      = "equal_level",
+                          bos_direction = ind_b.bos_direction,
+                          swept         = ind_b.swept,
+                          swept_bar     = ind_b.swept_bar)
+                        if not ind_b.swept
+                            eq_ind.draw_line := line.new(
+                              x1    = ind_b.bar_idx,
+                              y1    = mid_p,
+                              x2    = bar_index,
+                              y2    = mid_p,
+                              color = color.new(i_ind_color, 50),
+                              style = line.style_dotted,
+                              width = 2)
+                        array.push(g_inducements, eq_ind)
+
+// =========================================================================
+// 10. INFO TABLE
+// =========================================================================
+
+var table info_tbl = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 70), border_width=1)
+
+if barstate.islast
+    // Market Structure
+    ms_text = g_prevailing == 1 ? "BULLISH" : g_prevailing == -1 ? "BEARISH" : "UNDEFINED"
+    ms_clr  = g_prevailing == 1 ? i_bull_color : g_prevailing == -1 ? i_bear_color : color.gray
+
+    table.cell(info_tbl, 0, 0, "LIT", text_color=color.white, text_size=size.small)
+    table.cell(info_tbl, 1, 0, ms_text, text_color=ms_clr, text_size=size.small)
+
+    // Counts
+    active_pools = 0
+    for i = 0 to array.size(g_pools) - 1
+        if not array.get(g_pools, i).swept
+            active_pools += 1
+
+    active_fvgs = 0
+    for i = 0 to array.size(g_fvgs) - 1
+        if not array.get(g_fvgs, i).filled
+            active_fvgs += 1
+
+    active_obs = 0
+    for i = 0 to array.size(g_obs) - 1
+        if not array.get(g_obs, i).mitigated
+            active_obs += 1
+
+    active_ind = 0
+    for i = 0 to array.size(g_inducements) - 1
+        if not array.get(g_inducements, i).swept
+            active_ind += 1
+
+    table.cell(info_tbl, 0, 1, "Pools", text_color=color.gray, text_size=size.tiny)
+    table.cell(info_tbl, 1, 1, str.tostring(active_pools), text_color=color.white, text_size=size.tiny)
+    table.cell(info_tbl, 0, 2, "FVGs", text_color=color.gray, text_size=size.tiny)
+    table.cell(info_tbl, 1, 2, str.tostring(active_fvgs), text_color=color.white, text_size=size.tiny)
+    table.cell(info_tbl, 0, 3, "OBs", text_color=color.gray, text_size=size.tiny)
+    table.cell(info_tbl, 1, 3, str.tostring(active_obs), text_color=color.white, text_size=size.tiny)
+    table.cell(info_tbl, 0, 4, "Inducements", text_color=color.gray, text_size=size.tiny)
+    table.cell(info_tbl, 1, 4, str.tostring(active_ind), text_color=color.white, text_size=size.tiny)
+    table.cell(info_tbl, 0, 5, "BOS", text_color=color.gray, text_size=size.tiny)
+    bos_count = 0
+    for i = 0 to array.size(g_breaks) - 1
+        if array.get(g_breaks, i).break_type == "bos"
+            bos_count += 1
+    table.cell(info_tbl, 1, 5, str.tostring(bos_count), text_color=color.white, text_size=size.tiny)
+    table.cell(info_tbl, 0, 6, "CHoCH", text_color=color.gray, text_size=size.tiny)
+    choch_count = 0
+    for i = 0 to array.size(g_breaks) - 1
+        if array.get(g_breaks, i).break_type == "choch"
+            choch_count += 1
+    table.cell(info_tbl, 1, 6, str.tostring(choch_count), text_color=color.white, text_size=size.tiny)
+
+// =========================================================================
+// END
+// =========================================================================

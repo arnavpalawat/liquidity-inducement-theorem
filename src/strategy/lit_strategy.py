@@ -229,7 +229,7 @@ class LITStrategy:
           Default ``2``.
     """
 
-    def __init__(self, config: Optional[Dict] = None) -> None:
+    def __init__(self, config: Optional[Dict] = None, detector_results: Optional[Dict] = None) -> None:
         cfg = config or {}
         self.risk_pct: float = cfg.get("risk_pct", 1.0)
         self.min_rr: float = cfg.get("min_rr", 2.0)
@@ -239,16 +239,13 @@ class LITStrategy:
         self.max_trades_per_kz: int = cfg.get("max_trades_per_kz", 1)
         self.max_trades_per_day: int = cfg.get("max_trades_per_day", 2)
 
-        # Detector instances
-        self._swing_detector = SwingDetector()
-        self._equal_level_detector = EqualLevelDetector()
-        self._liquidity_mapper = LiquidityMapper()
-        self._sweep_detector = SweepDetector()
-        self._fvg_detector = FVGDetector()
-        self._ob_detector = OrderBlockDetector()
+        # Detector instances (used only if detector_results not provided)
         self._structure_detector = StructureDetector()
+        self._sweep_detector = SweepDetector()
         self._displacement_detector = DisplacementDetector()
-        self._inducement_detector = InducementDetector()
+
+        # Pre-computed detector results for fast lookup
+        self._precomputed = detector_results
 
         # Internal tracking for per-day / per-kz trade limits
         self._daily_trade_counts: Dict[date, int] = {}
@@ -266,27 +263,25 @@ class LITStrategy:
     ) -> Optional[TradeSignal]:
         """Scan for a valid LIT setup at the given bar index.
 
-        This is the main entry point.  It walks through the full LIT
-        cycle and returns a :class:`TradeSignal` if all criteria are met,
-        or ``None`` if no valid setup is found.
+        Uses pre-computed detector results when available (set via
+        constructor or ``set_detector_results``) for O(1) lookups
+        instead of re-running detectors on every bar.
 
         Parameters
         ----------
         htf_df : pd.DataFrame
-            Higher-timeframe OHLCV DataFrame (e.g. H1 / H4).  Must have
-            columns: ``timestamp``, ``open``, ``high``, ``low``, ``close``,
-            ``volume``.
+            Higher-timeframe OHLCV DataFrame.
         ltf_df : pd.DataFrame
-            Lower-timeframe OHLCV DataFrame (e.g. M1 / M5).  Same columns.
+            Lower-timeframe OHLCV DataFrame (same as htf_df when
+            running single-timeframe backtests).
         current_bar_idx : int
-            Index into ``ltf_df`` representing the current (most recent) bar
-            to evaluate.
+            Index into ``ltf_df`` representing the current bar.
 
         Returns
         -------
         TradeSignal or None
         """
-        if current_bar_idx < 0 or current_bar_idx >= len(ltf_df):
+        if current_bar_idx < 50 or current_bar_idx >= len(ltf_df):
             return None
 
         current_bar = ltf_df.iloc[current_bar_idx]
@@ -307,78 +302,57 @@ class LITStrategy:
         if kz_key and self._kz_trade_counts.get(kz_key, 0) >= self.max_trades_per_kz:
             return None
 
-        # ---- Step 2: HTF analysis -- swings, liquidity, inducement ----
-        htf_swings_df = SwingDetector.detect_swings(htf_df, lookback=5)
+        # ---- Step 2: Get market structure and bias ----
+        pre = self._precomputed
+        if pre is None:
+            return None  # Need pre-computed results for efficiency
 
-        # Convert swings DataFrame to list-of-dicts for StructureDetector
-        htf_swing_dicts: List[dict] = []
-        for _, row in htf_swings_df.iterrows():
-            htf_swing_dicts.append({
-                "type": row["swing_type"],
-                "price": float(row["price"]),
-                "bar_idx": int(row.name) if isinstance(row.name, (int, np.integer)) else 0,
-                "timestamp": row["timestamp"],
-            })
-
-        htf_breaks, htf_ms = self._structure_detector.detect_structure(htf_df, htf_swing_dicts)
+        htf_ms = pre.get("market_structure")
+        if htf_ms is None:
+            return None
         htf_bias = self._determine_htf_bias(htf_ms)
         htf_bias_clear = htf_bias in ("bullish", "bearish")
-
         if not htf_bias_clear:
             return None
 
-        # Map liquidity pools on HTF (map_pools expects swings DF with 'type' column)
-        swings_for_mapper = htf_swings_df.copy()
-        if not swings_for_mapper.empty:
-            swings_for_mapper["type"] = swings_for_mapper["swing_type"].map(
-                {"high": "swing_high", "low": "swing_low"}
-            )
-        liquidity_pools: List[LiquidityPool] = self._liquidity_mapper.map_pools(
-            htf_df, swings=swings_for_mapper
-        )
+        # ---- Step 3: Check for recent sweep near this bar ----
+        sweeps = pre.get("sweeps", [])
+        # Find sweeps that occurred within the last 50 bars (~4h on 5min)
+        recent_sweep = None
+        for sw in sweeps:
+            if hasattr(sw, "sweep_bar_index"):
+                if current_bar_idx - 50 <= sw.sweep_bar_index <= current_bar_idx:
+                    recent_sweep = sw
+                    break
 
-        # Detect inducement levels on HTF
-        inducement_levels = self._inducement_detector.detect_inducement(
-            htf_df, htf_swing_dicts, htf_breaks
-        )
-
-        # ---- Step 3: Check for recent liquidity sweep ----
-        lookback_bars = min(10, current_bar_idx + 1)
-        ltf_window = ltf_df.iloc[max(0, current_bar_idx - lookback_bars + 1): current_bar_idx + 1]
-
-        sweeps = self._sweep_detector.detect_sweeps(ltf_window, liquidity_pools)
-
-        if not sweeps:
+        if recent_sweep is None:
             return None
 
-        sweep = sweeps[0]  # Take the most recent sweep
         inducement_swept = True
-        sweep_price = float(sweep.sweep_price)
-        inducement_level = float(sweep.pool.price)
+        sweep_price = float(recent_sweep.sweep_price)
+        inducement_level = float(recent_sweep.pool.price)
+        liquidity_pools = pre.get("liquidity_pools", [])
 
-        # ---- Step 4: Displacement + LTF CHoCH confirmation ----
-        displacements = self._displacement_detector.detect_displacements(
-            ltf_df.iloc[max(0, current_bar_idx - 20): current_bar_idx + 1]
-        )
-        if not displacements:
+        # ---- Step 4: Check for recent displacement near this bar ----
+        displacements = pre.get("displacements", [])
+        displacement_found = False
+        for d in displacements:
+            d_idx = d.end_idx  # Displacement.end_idx
+            if current_bar_idx - 200 <= d_idx <= current_bar_idx:
+                displacement_found = True
+                break
+        if not displacement_found:
             return None
 
-        # LTF structure for CHoCH detection
-        ltf_slice = ltf_df.iloc[max(0, current_bar_idx - 50): current_bar_idx + 1].reset_index(drop=True)
-        ltf_swings_df = SwingDetector.detect_swings(ltf_slice, lookback=3)
-        ltf_swing_dicts: List[dict] = []
-        for _, row in ltf_swings_df.iterrows():
-            ltf_swing_dicts.append({
-                "type": row["swing_type"],
-                "price": float(row["price"]),
-                "bar_idx": int(row.name) if isinstance(row.name, (int, np.integer)) else 0,
-                "timestamp": row["timestamp"],
-            })
-        ltf_breaks, ltf_ms = self._structure_detector.detect_structure(ltf_slice, ltf_swing_dicts)
-
-        # Check for CHoCH aligned with HTF bias
+        # ---- Step 5: Check for recent CHoCH aligned with bias ----
+        structure_breaks = pre.get("structure_breaks", [])
         choch_found = False
-        for sb in reversed(ltf_breaks):
+        for sb in reversed(structure_breaks):
+            sb_idx = sb.break_bar_idx  # StructureBreak.break_bar_idx
+            if sb_idx > current_bar_idx:
+                continue  # Future data, skip
+            if sb_idx < current_bar_idx - 100:
+                break  # Too old
             if sb.break_type == "choch":
                 if htf_bias == "bullish" and sb.direction == "bullish":
                     choch_found = True
@@ -392,19 +366,15 @@ class LITStrategy:
 
         ltf_confirmed = True
 
-        # ---- Step 5: Find valid OB / FVG entry zone ----
+        # ---- Step 6: Find valid OB / FVG entry zone ----
         direction = "long" if htf_bias == "bullish" else "short"
 
-        # Detect FVGs and OBs on LTF
-        ltf_fvgs = FVGDetector.detect_fvgs(ltf_df, min_gap_atr_mult=0.25)
-        ltf_obs = OrderBlockDetector.detect_order_blocks(ltf_df, ltf_fvgs, displacement_atr_mult=2.0)
-
-        # Filter to recent and unmitigated
-        order_blocks: List[OrderBlock] = [ob for ob in ltf_obs if not ob.mitigated]
-        fvgs: List[FairValueGap] = [fvg for fvg in ltf_fvgs if not fvg.filled]
+        # Use pre-computed OBs and FVGs, filter to unmitigated/unfilled
+        order_blocks: List[OrderBlock] = [ob for ob in pre.get("order_blocks", []) if not ob.mitigated]
+        fvgs: List[FairValueGap] = [fvg for fvg in pre.get("fvgs", []) if not fvg.filled]
 
         entry_zone, entry_model, setup_type = self._select_entry_zone(
-            direction, order_blocks, fvgs, current_bar, sweep
+            direction, order_blocks, fvgs, current_bar, recent_sweep
         )
 
         if entry_zone is None:
@@ -414,7 +384,10 @@ class LITStrategy:
         entry_price = self._optimal_entry_price(direction, ob_zone)
 
         # ---- Step 6: Inducement veto ----
-        if self._is_inducement_level(entry_price, inducement_levels):
+        # Only veto against *unswept* inducement levels (swept ones are consumed)
+        inducement_levels = pre.get("inducements", [])
+        unswept_inducements = [ind for ind in inducement_levels if not getattr(ind, "swept", True)]
+        if self._is_inducement_level(entry_price, unswept_inducements):
             return None
 
         # ---- Step 7: Calculate stop-loss and targets ----
